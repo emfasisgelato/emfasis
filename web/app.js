@@ -489,7 +489,7 @@ function PushSettings({ email }) {
     try {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") throw new Error("Δεν δόθηκε άδεια για ειδοποιήσεις");
-      const reg = await navigator.serviceWorker.register("/sw.js");
+      const reg = await navigator.serviceWorker.register("sw.js");
       await navigator.serviceWorker.ready;
       const key = await q(sb.rpc("vapid_public_key"));
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(key) });
@@ -599,16 +599,16 @@ function Login() {
       const { error } = await sb.auth.signInWithPassword({ email, password: pw });
       if (error) setMsg({ err: true, t: error.message === "Invalid login credentials" ? "Λάθος email ή κωδικός" : error.message });
     } else if (mode === "up") {
-      const { error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: location.origin } });
+      const { error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: location.origin + location.pathname } });
       setMsg(error ? { err: true, t: error.message } : { t: "Σου στείλαμε email επιβεβαίωσης. Πάτα το link και μετά συνδέσου εδώ." });
     } else {
-      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + "/#/reset" });
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname + "#/reset" });
       setMsg(error ? { err: true, t: error.message } : { t: "Αν υπάρχει λογαριασμός, θα λάβεις email για νέο κωδικό." });
     }
     setBusy(false);
   }
   return html`<div class="login"><form class="card" onSubmit=${submit}>
-    <div class="logo" style="padding:0 0 16px;color:var(--brand)"><img src="/icon.svg" width="38" height="38" alt="" /><div>Emfasis<small style="color:var(--muted)">Τιμολόγια Προμηθευτών</small></div></div>
+    <div class="logo" style="padding:0 0 16px;color:var(--brand)"><img src="icon.svg" width="38" height="38" alt="" /><div>Emfasis<small style="color:var(--muted)">Τιμολόγια Προμηθευτών</small></div></div>
     <h1>${mode === "in" ? "Σύνδεση" : mode === "up" ? "Δημιουργία λογαριασμού" : "Νέος κωδικός"}</h1>
     <p class="sub">${mode === "up" ? "Μόνο εγκεκριμένα email έχουν πρόσβαση στα δεδομένα." : " "}</p>
     <div class="field"><label class="f">Email</label><input class="input" type="email" required value=${email} onInput=${(e) => setEmail(e.target.value)} /></div>
@@ -649,7 +649,7 @@ function App() {
   useEffect(() => {
     sb.auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = sb.auth.onAuthStateChange((_e, s) => setSession(s));
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
     return () => sub.subscription.unsubscribe();
   }, []);
 
@@ -699,7 +699,7 @@ function App() {
 
   return html`<div class="shell">
     <aside class="side">
-      <div class="logo"><img src="/icon.svg" width="34" height="34" alt="" /><div>Emfasis<small>Τιμολόγια Προμηθευτών</small></div></div>
+      <div class="logo"><img src="icon.svg" width="34" height="34" alt="" /><div>Emfasis<small>Τιμολόγια Προμηθευτών</small></div></div>
       <nav class="nav">${NAV.map(([href, label, ic]) => html`<a href=${href} class=${active(href) ? "on" : ""}><span>${ic}</span>${label}${badge(href)}</a>`)}</nav>
       <div class="foot">${session.user.email}</div>
     </aside>
