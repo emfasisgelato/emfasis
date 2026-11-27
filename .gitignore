@@ -1,0 +1,4 @@
+node_modules/
+.vapid.json
+*.zip
+.env*
