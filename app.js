@@ -304,7 +304,7 @@ function InvoiceView({ id, meta, refreshMeta }) {
       <div><h1>${supName(sup, inv.supplier_vat)}</h1>
         <p class="sub">${typeLabel(inv.inv_type)} · ${inv.series ?? ""} ${inv.aa ?? ""} · ${dt(inv.issue_date)}</p></div>
       <div class="row">
-        ${inv.download_url && html`<a class="btn" href=${inv.download_url} target="_blank" rel="noopener">⬇ PDF</a>`}
+        ${inv.download_url && html`<a class="btn" href=${inv.download_url} target="_blank" rel="noopener">⬇ Εμπορική μορφή</a>`}
         ${inv.qr_url && html`<a class="btn ghost" href=${inv.qr_url} target="_blank" rel="noopener">Προβολή ΑΑΔΕ</a>`}
         ${["owner", "technician"].includes(meta.role) && html`<a class="btn ghost" href=${`#/supplier/${inv.supplier_vat}`}>Καρτέλα προμηθευτή</a>`}
       </div>
@@ -317,7 +317,7 @@ function InvoiceView({ id, meta, refreshMeta }) {
       <div class="card stat"><div class="lbl">ΜΑΡΚ</div><div class="val mono" style="font-size:15px;padding-top:8px;word-break:break-all">${inv.mark}</div></div>
     </div>
     ${inv.cancelled && html`<div class="notice err">Το παραστατικό έχει ακυρωθεί στο myDATA.</div>`}
-    ${["owner", "accounting", "employee"].includes(meta.role) && html`<${DocsCard} inv=${inv} meta=${meta} onChange=${() => d.reload()} />`}
+    <${DocsCard} inv=${inv} meta=${meta} onChange=${() => d.reload()} />
     ${["owner", "technician"].includes(meta.role) && html`<${BranchPicker} inv=${inv} meta=${meta} onDone=${() => { d.reload(); refreshMeta(); }} />`}
     <div class="card">
       <div class="spread"><h2>Είδη</h2><div class="row"><${ItemsPill} s=${inv.items_status} />
@@ -397,13 +397,15 @@ function DocsCard({ inv, meta, onChange }) {
   return html`<div class=${"card" + (!docs.length ? " warnbox" : "")}>
     <div class="spread"><h2 style="margin:0">Εμπορική εικόνα</h2>
       <div class="row"><${CaptureButton} small onFile=${onFile} busy=${busy} />
-        ${meta.role !== "employee" && html`<${CaptureButton} small label="⬆ Αρχείο / PDF" accept="image/*,application/pdf" onFile=${onFile} busy=${busy} />`}</div></div>
-    ${!docs.length ? html`<p class="small muted" style="margin-bottom:0">Δεν έχει ανέβει ακόμα η εμπορική μορφή του τιμολογίου.</p>` : html`
+        <${CaptureButton} small label="⬆ Αρχείο / PDF" accept="image/*,application/pdf" onFile=${onFile} busy=${busy} />
+        ${inv.download_url && html`<a class="btn sm ghost" href=${inv.download_url} target="_blank" rel="noopener">⬇ Εμπορική μορφή παρόχου</a>`}</div></div>
+    ${!docs.length ? html`<p class="small muted" style="margin-bottom:0">${inv.download_url ? "Η εμπορική μορφή είναι διαθέσιμη από τον πάροχο (κουμπί «Εμπορική μορφή παρόχου»). Μπορείς επίσης να ανεβάσεις φωτογραφία του χαρτιού." : "Δεν έχει ανέβει ακόμα η εμπορική μορφή του τιμολογίου."}</p>` : html`
       <div class="docs">${docs.map((x) => html`<div class="doc">
         ${x.mime === "application/pdf" ? html`<a class="pdfthumb" href=${x.url} target="_blank" rel="noopener">📄 PDF</a>`
           : html`<a href=${x.url} target="_blank" rel="noopener"><img src=${x.url} alt="Εμπορική εικόνα" loading="lazy" /></a>`}
         <div class="small muted">${dtt(x.created_at)} · ${x.uploaded_by ?? ""}</div>
-        ${(meta.role !== "employee") && html`<button class="btn sm ghost" onClick=${() => del(x)}>Διαγραφή</button>`}
+        <div class="row"><a class="btn sm ghost" href=${x.url} download target="_blank" rel="noopener">⬇ Λήψη</a>
+        ${["owner", "accounting"].includes(meta.role) && html`<button class="btn sm ghost" onClick=${() => del(x)}>Διαγραφή</button>`}</div>
       </div>`)}</div>`}
   </div>`;
 }
@@ -415,7 +417,7 @@ function Capture({ meta }) {
   const [days, setDays] = useState(30);
   const since = isoDate(new Date(Date.now() - days * 864e5));
   const d = useLoad(() => fetchAll(() => {
-    let qq = sb.from("v_invoices").select("id,supplier_vat,supplier_name,branch_no,series,aa,issue_date,inv_type,has_doc,cancelled")
+    let qq = sb.from("v_invoices").select("id,supplier_vat,supplier_name,branch_no,series,aa,issue_date,inv_type,has_doc,cancelled,download_url")
       .gte("issue_date", since).eq("cancelled", false).order("has_doc").order("issue_date", { ascending: false }).order("id", { ascending: false });
     if (branch !== "") qq = qq.eq("branch_no", Number(branch));
     return qq;
@@ -432,8 +434,8 @@ function Capture({ meta }) {
     setBusyId(null);
   }
   return html`<div>
-    <div class="head"><div><h1>Φωτογράφιση τιμολογίων</h1>
-      <p class="sub">${isEmp ? bname(meta, meta.access.branch_no) + " · " : ""}${missing} τιμολόγια χωρίς εμπορική εικόνα τις τελευταίες ${days} ημέρες. Πάτα το τιμολόγιο και φωτογράφισε το χαρτί.</p></div></div>
+    <div class="head"><div><h1>Εμπορική μορφή τιμολογίων</h1>
+      <p class="sub">${isEmp ? bname(meta, meta.access.branch_no) + " · " : ""}${missing} τιμολόγια χωρίς εμπορική εικόνα τις τελευταίες ${days} ημέρες. Πάτα 📷 για φωτογραφία του χαρτιού ή ⬇ για λήψη της εμπορικής μορφής από τον πάροχο.</p></div></div>
     <div class="filters">
       ${!isEmp && html`<select class="input" value=${branch} onChange=${(e) => setBranch(e.target.value)}><option value="">Όλα τα καταστήματα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>`}
       <select class="input" style="flex:0 1 180px" value=${days} onChange=${(e) => setDays(Number(e.target.value))}><option value="7">7 ημέρες</option><option value="30">30 ημέρες</option><option value="90">90 ημέρες</option><option value="365">1 έτος</option></select>
@@ -443,7 +445,10 @@ function Capture({ meta }) {
         <span style="font-size:22px">${r.has_doc ? "✅" : "📄"}</span>
         <div class="grow"><div class="t">${r.supplier_name ?? `ΑΦΜ ${r.supplier_vat}`}</div>
           <div class="small muted">${dt(r.issue_date)} · ${r.series ?? ""} ${r.aa ?? ""}${!isEmp ? ` · ${bname(meta, r.branch_no)}` : ""}</div></div>
-        ${r.has_doc ? html`<a class="btn sm ghost" href=${`#/invoice/${r.id}`}>Προβολή</a>` : html`<${CaptureButton} small busy=${busyId === r.id} onFile=${(f) => onFile(r, f)} />`}
+        <div class="row" style="gap:6px;flex-wrap:nowrap">
+          ${r.download_url && html`<a class="btn sm ghost" href=${r.download_url} target="_blank" rel="noopener" title="Εμπορική μορφή παρόχου">⬇</a>`}
+          ${r.has_doc ? html`<a class="btn sm ghost" href=${`#/invoice/${r.id}`}>Προβολή</a>` : html`<${CaptureButton} small label="📷" busy=${busyId === r.id} onFile=${(f) => onFile(r, f)} />`}
+        </div>
       </div>`)}</div>`}
     </div>
     <div class="card" style="margin-top:14px"><h2>Τιμολόγιο που δεν εμφανίζεται ακόμα;</h2>
@@ -1116,7 +1121,7 @@ const NAV = [
 // ποιος ρόλος βλέπει ποια σελίδα
 const ROUTE_ROLES = {
   "": ["owner", "technician"], invoices: ["owner", "technician", "accounting"], invoice: ["owner", "technician", "accounting", "employee"],
-  capture: ["owner", "accounting", "employee"], suppliers: ["owner", "technician"], supplier: ["owner", "technician"], assign: ["owner", "technician"],
+  capture: ["owner", "technician", "accounting", "employee"], suppliers: ["owner", "technician"], supplier: ["owner", "technician"], assign: ["owner", "technician"],
   products: ["owner"], product: ["owner"], z: ["owner"], notifications: ["owner", "accounting"], settings: ["owner", "technician"],
   reset: ["owner", "technician", "accounting", "employee"],
 };
