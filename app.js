@@ -823,6 +823,78 @@ function ZPage({ meta }) {
   </div>`;
 }
 
+/* ---------- ΦΠΑ ανά κατάστημα ---------- */
+const MONTHS_EL = ["Ιαν", "Φεβ", "Μαρ", "Απρ", "Μάι", "Ιούν", "Ιούλ", "Αύγ", "Σεπ", "Οκτ", "Νοέ", "Δεκ"];
+const periodKey = (iso, g) => { const y = iso.slice(0, 4), m = Number(iso.slice(5, 7)); return g === "year" ? y : g === "quarter" ? `${y}-Q${Math.ceil(m / 3)}` : iso.slice(0, 7); };
+const periodLabel = (k) => k.includes("Q") ? `${k.slice(6)}ο τρίμηνο ${k.slice(0, 4)}` : k.length === 4 ? `Έτος ${k}` : `${MONTHS_EL[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}`;
+const EMPTY = () => ({ income_net: 0, output_vat: 0, income_gross: 0, expense_net: 0, input_vat: 0, expense_gross: 0, invoices: 0, z_days: 0 });
+const addRow = (a, r) => { for (const k of Object.keys(a)) a[k] += Number(r[k] ?? 0); return a; };
+
+function VatAmount({ v }) {
+  if (Math.abs(v) < 0.005) return html`<span class="muted">0,00 €</span>`;
+  return v > 0 ? html`<b class="up">${eur(v)}</b> <span class="small muted">πληρωτέο</span>` : html`<b class="down">${eur(-v)}</b> <span class="small muted">πιστωτικό</span>`;
+}
+
+function VatPage({ meta }) {
+  const now = new Date();
+  const [g, setG] = useState("quarter");
+  const [year, setYear] = useState(String(now.getFullYear()));
+  const [branch, setBranch] = useState("");
+  const d = useLoad(() => fetchAll(() => sb.from("vat_monthly").select("*").order("month").order("branch_no")), []);
+  const rows = (d.data ?? []).filter((r) => r.month.startsWith(year) && (branch === "" || String(r.branch_no) === branch));
+  const years = [...new Set((d.data ?? []).map((r) => r.month.slice(0, 4)))].sort().reverse();
+  if (!years.includes(year) && years.length && !d.loading) setTimeout(() => setYear(years[0]), 0);
+
+  // ανά περίοδο
+  const byP = {};
+  rows.forEach((r) => addRow(byP[periodKey(r.month, g)] ??= EMPTY(), r));
+  const periods = Object.keys(byP).sort();
+  const [sel, setSel] = useState(null);
+  const selected = sel && byP[sel] ? sel : periods[periods.length - 1];
+  // ανά κατάστημα για την επιλεγμένη περίοδο
+  const byB = {};
+  rows.filter((r) => periodKey(r.month, g) === selected).forEach((r) => addRow(byB[r.branch_no ?? "none"] ??= EMPTY(), r));
+  const stores = Object.keys(byB).sort((a, b) => (byB[b].output_vat - byB[b].input_vat) - (byB[a].output_vat - byB[a].input_vat));
+  const tot = byP[selected] ?? EMPTY();
+  const year_t = Object.values(byP).reduce((a, x) => addRow(a, x), EMPTY());
+
+  return html`<div class="stack">
+    <div class="head"><div><h1>ΦΠΑ & αποτέλεσμα</h1><p class="sub">Έσοδα από τα Ζ ταμειακών, έξοδα από τα τιμολόγια προμηθευτών, ανά κατάστημα</p></div></div>
+    <div class="tabs">${[["month", "Μήνας"], ["quarter", "Τρίμηνο"], ["year", "Έτος"]].map(([k, l]) => html`<button class=${g === k ? "on" : ""} onClick=${() => { setG(k); setSel(null); }}>${l}</button>`)}</div>
+    <div class="filters">
+      <select class="input" style="flex:0 1 140px" value=${year} onChange=${(e) => { setYear(e.target.value); setSel(null); }}>${(years.length ? years : [year]).map((y) => html`<option value=${y}>${y}</option>`)}</select>
+      ${g !== "year" && html`<select class="input" style="flex:0 1 220px" value=${selected ?? ""} onChange=${(e) => setSel(e.target.value)}>${periods.map((k) => html`<option value=${k}>${periodLabel(k)}</option>`)}</select>`}
+      <select class="input" value=${branch} onChange=${(e) => setBranch(e.target.value)}><option value="">Όλα τα καταστήματα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
+    </div>
+    ${d.loading && !d.data ? html`<div class="muted">Φόρτωση…</div>` : !selected ? html`<div class="card"><div class="empty">Δεν υπάρχουν στοιχεία για το ${year}.</div></div>` : html`
+    <div class="grid g4">
+      <div class="card stat"><div class="lbl">Έσοδα (καθαρά) · ${periodLabel(selected)}</div><div class="val">${eur(tot.income_net, 0)}</div><div class="small muted">ΦΠΑ εκροών ${eur(tot.output_vat, 0)}</div></div>
+      <div class="card stat"><div class="lbl">Έξοδα (καθαρά)</div><div class="val">${eur(tot.expense_net, 0)}</div><div class="small muted">ΦΠΑ εισροών ${eur(tot.input_vat, 0)} · ${tot.invoices} τιμολ.</div></div>
+      <div class="card stat"><div class="lbl">ΦΠΑ περιόδου</div><div class="val" style="font-size:20px;padding-top:4px"><${VatAmount} v=${tot.output_vat - tot.input_vat} /></div></div>
+      <div class="card stat"><div class="lbl">Έσοδα − Έξοδα (καθαρά)</div><div class="val"><span class=${tot.income_net - tot.expense_net >= 0 ? "down" : "up"}>${eur(tot.income_net - tot.expense_net, 0)}</span></div></div>
+    </div>
+    <div class="card"><h2>Ανά κατάστημα · ${periodLabel(selected)}</h2><div class="scroll-x"><table class="tbl">
+      <thead><tr><th>Κατάστημα</th><th class="num">Έσοδα</th><th class="num">ΦΠΑ εκροών</th><th class="num">Έξοδα</th><th class="num">ΦΠΑ εισροών</th><th class="num">ΦΠΑ</th><th class="num hide-sm">Αποτέλεσμα</th></tr></thead>
+      <tbody>${stores.map((b) => { const x = byB[b]; return html`<tr class="click" onClick=${() => setBranch(b === "none" ? "" : String(b))}>
+        <td><b>${bname(meta, b)}</b></td><td class="num">${eur(x.income_net)}</td><td class="num">${eur(x.output_vat)}</td>
+        <td class="num">${eur(x.expense_net)}</td><td class="num">${eur(x.input_vat)}</td>
+        <td class="num" style="white-space:nowrap"><${VatAmount} v=${x.output_vat - x.input_vat} /></td>
+        <td class="num hide-sm"><span class=${x.income_net - x.expense_net >= 0 ? "down" : "up"}>${eur(x.income_net - x.expense_net)}</span></td></tr>`; })}
+      <tr><td><b>Σύνολο</b></td><td class="num"><b>${eur(tot.income_net)}</b></td><td class="num"><b>${eur(tot.output_vat)}</b></td><td class="num"><b>${eur(tot.expense_net)}</b></td><td class="num"><b>${eur(tot.input_vat)}</b></td>
+        <td class="num" style="white-space:nowrap"><${VatAmount} v=${tot.output_vat - tot.input_vat} /></td><td class="num hide-sm"><b>${eur(tot.income_net - tot.expense_net)}</b></td></tr>
+      </tbody></table></div></div>
+    ${g !== "year" && html`<div class="card"><h2>Όλο το ${year} ανά ${g === "month" ? "μήνα" : "τρίμηνο"}${branch !== "" ? ` · ${bname(meta, branch)}` : ""}</h2><div class="scroll-x"><table class="tbl">
+      <thead><tr><th>Περίοδος</th><th class="num">Έσοδα</th><th class="num">ΦΠΑ εκροών</th><th class="num">Έξοδα</th><th class="num">ΦΠΑ εισροών</th><th class="num">ΦΠΑ</th><th class="num hide-sm">Αποτέλεσμα</th></tr></thead>
+      <tbody>${periods.map((k) => { const x = byP[k]; return html`<tr class="click" style=${k === selected ? "background:#f3f1ea" : ""} onClick=${() => setSel(k)}>
+        <td><b>${periodLabel(k)}</b></td><td class="num">${eur(x.income_net)}</td><td class="num">${eur(x.output_vat)}</td><td class="num">${eur(x.expense_net)}</td><td class="num">${eur(x.input_vat)}</td>
+        <td class="num" style="white-space:nowrap"><${VatAmount} v=${x.output_vat - x.input_vat} /></td><td class="num hide-sm">${eur(x.income_net - x.expense_net)}</td></tr>`; })}
+      <tr><td><b>Σύνολο ${year}</b></td><td class="num"><b>${eur(year_t.income_net)}</b></td><td class="num"><b>${eur(year_t.output_vat)}</b></td><td class="num"><b>${eur(year_t.expense_net)}</b></td><td class="num"><b>${eur(year_t.input_vat)}</b></td>
+        <td class="num" style="white-space:nowrap"><${VatAmount} v=${year_t.output_vat - year_t.input_vat} /></td><td class="num hide-sm"><b>${eur(year_t.income_net - year_t.expense_net)}</b></td></tr>
+      </tbody></table></div></div>`}
+    <p class="small muted">Ενδεικτικός υπολογισμός: ΦΠΑ εκροών από τα Ζ, ΦΠΑ εισροών από όλα τα τιμολόγια προμηθευτών (πιστωτικά αφαιρούνται, ακυρωμένα εξαιρούνται). Δεν λαμβάνει υπόψη μη εκπιπτόμενο ΦΠΑ, πωλήσεις με τιμολόγιο, αντίστροφη επιβάρυνση ή πιστωτικό υπόλοιπο προηγούμενων περιόδων — η τελική δήλωση ΦΠΑ γίνεται από τον λογιστή.</p>`}
+  </div>`;
+}
+
 function Notifications({ refreshMeta }) {
   const d = useLoad(() => q(sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(200)), []);
   async function readAll() {
@@ -1116,13 +1188,13 @@ function UnmatchedDocs({ meta }) {
 
 const NAV = [
   ["#/", "Αρχική", "⌂"], ["#/invoices", "Τιμολόγια", "🧾"], ["#/capture", "Φωτογράφιση", "📷"], ["#/suppliers", "Προμηθευτές", "🏷"], ["#/assign", "Αντιστοίχιση", "🗂"],
-  ["#/products", "Τιμές", "📈"], ["#/z", "Ζ Ταμειακών", "💶"], ["#/notifications", "Ειδοποιήσεις", "🔔"], ["#/settings", "Ρυθμίσεις", "⚙"],
+  ["#/products", "Τιμές", "📈"], ["#/z", "Ζ Ταμειακών", "💶"], ["#/vat", "ΦΠΑ", "🧮"], ["#/notifications", "Ειδοποιήσεις", "🔔"], ["#/settings", "Ρυθμίσεις", "⚙"],
 ];
 // ποιος ρόλος βλέπει ποια σελίδα
 const ROUTE_ROLES = {
   "": ["owner", "technician"], invoices: ["owner", "technician", "accounting"], invoice: ["owner", "technician", "accounting", "employee"],
   capture: ["owner", "technician", "accounting", "employee"], suppliers: ["owner", "technician"], supplier: ["owner", "technician"], assign: ["owner", "technician"],
-  products: ["owner"], product: ["owner"], z: ["owner"], notifications: ["owner", "accounting"], settings: ["owner", "technician"],
+  products: ["owner"], product: ["owner"], z: ["owner"], vat: ["owner"], notifications: ["owner", "accounting"], settings: ["owner", "technician"],
   reset: ["owner", "technician", "accounting", "employee"],
 };
 const HOME = { owner: "#/", technician: "#/", accounting: "#/invoices", employee: "#/capture" };
@@ -1186,6 +1258,7 @@ function App() {
     case "settings": page = html`<${Settings} ...${props} />`; break;
     case "assign": page = html`<${Assign} ...${props} />`; break;
     case "z": page = html`<${ZPage} ...${props} />`; break;
+    case "vat": page = html`<${VatPage} ...${props} />`; break;
     case "capture": page = html`<div><${Capture} ...${props} />${meta.role !== "employee" && html`<${UnmatchedDocs} meta=${meta} />`}</div>`; break;
     case "reset": page = html`<${ResetPassword} />`; break;
     default: page = html`<div class="empty">Η σελίδα δεν βρέθηκε.</div>`;
