@@ -113,11 +113,12 @@ function ItemsPill({ s }) {
   return html`<span class="pill" title="Το τιμολόγιο δεν εκδόθηκε μέσω παρόχου">Μόνο ποσά</span>`;
 }
 
-function Change({ a, b }) {
+function Change({ a, b, upIsGood = false }) {
   const p = pct(a, b);
   if (p === null) return html`<span class="muted">—</span>`;
   if (Math.abs(p) < 0.05) return html`<span class="muted">0%</span>`;
-  return html`<span class=${p > 0 ? "up" : "down"}>${p > 0 ? "▲" : "▼"} ${Math.abs(p).toFixed(1)}%</span>`;
+  const bad = upIsGood ? p < 0 : p > 0; // τιμές αγοράς: η αύξηση είναι κακή · τζίρος: η μείωση είναι κακή
+  return html`<span class=${bad ? "up" : "down"}>${p > 0 ? "▲" : "▼"} ${Math.abs(p).toFixed(1)}%</span>`;
 }
 
 const PALETTE = ["#1f3a34", "#c98a3d", "#4f7cac", "#a0526b", "#6a8f3c", "#7a5ea8", "#3f8f8a", "#b35c2e"];
@@ -570,6 +571,135 @@ function ProductView({ id, meta }) {
   </div>`;
 }
 
+/* ---------- Ζ ταμειακών ---------- */
+const isoDate = (d) => d.toISOString().slice(0, 10);
+function zRange(preset) {
+  const now = new Date(); const y = now.getFullYear(), m = now.getMonth();
+  const loc = (yy, mm, dd) => isoDate(new Date(Date.UTC(yy, mm, dd)));
+  switch (preset) {
+    case "month": return [loc(y, m, 1), loc(y, m + 1, 0)];
+    case "lastmonth": return [loc(y, m - 1, 1), loc(y, m, 0)];
+    case "30": return [isoDate(new Date(Date.now() - 29 * 864e5)), isoDate(now)];
+    case "lastyear": return [loc(y - 1, 0, 1), loc(y - 1, 11, 31)];
+    default: return [loc(y, 0, 1), isoDate(now)]; // year
+  }
+}
+const shiftYear = (iso, k) => { const [y, mm, d] = iso.split("-").map(Number); return isoDate(new Date(Date.UTC(y + k, mm - 1, Math.min(d, 28 + (mm === 2 ? 0 : 3))))); };
+const monthName = (ym) => new Date(ym + "-01T00:00:00").toLocaleDateString("el-GR", { month: "long", year: "numeric" });
+
+function ZBars({ points }) {
+  if (!points.length) return null;
+  const W = 760, H = 220, P = { l: 56, r: 10, t: 10, b: 26 };
+  const max = Math.max(...points.map((p) => p.v), 1);
+  const bw = (W - P.l - P.r) / points.length;
+  const Y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
+  const ticks = [0, 0.5, 1].map((f) => max * f);
+  const every = Math.ceil(points.length / 8);
+  return html`<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Τζίρος">
+    ${ticks.map((v) => html`<g><line class="axis" x1=${P.l} x2=${W - P.r} y1=${Y(v)} y2=${Y(v)} /><text x=${P.l - 8} y=${Y(v) + 4} text-anchor="end">${eur(v, 0)}</text></g>`)}
+    ${points.map((p, i) => html`<g><rect x=${P.l + i * bw + bw * 0.15} y=${Y(p.v)} width=${Math.max(1, bw * 0.7)} height=${Math.max(0, H - P.b - Y(p.v))} rx="2" fill=${p.prev ? "#c9d4cf" : "#1f3a34"}><title>${p.label} · ${eur(p.v)}</title></rect>
+      ${i % every === 0 && html`<text x=${P.l + i * bw + bw / 2} y=${H - 8} text-anchor="middle">${p.short}</text>`}</g>`)}
+  </svg></div>`;
+}
+
+function ZPage({ meta }) {
+  const [preset, setPreset] = useState("year");
+  const [custom, setCustom] = useState(zRange("year"));
+  const [branch, setBranch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [from, to] = preset === "custom" ? custom : zRange(preset);
+  const d = useLoad(async () => {
+    const load = (a, b) => fetchAll(() => {
+      let qq = sb.from("z_daily").select("*").gte("issue_date", a).lte("issue_date", b).order("issue_date").order("branch_no");
+      if (branch !== "") qq = qq.eq("branch_no", Number(branch));
+      return qq;
+    });
+    const [cur, prev, series, st] = await Promise.all([
+      load(from, to), load(shiftYear(from, -1), shiftYear(to, -1)),
+      q(sb.from("z_series_stats").select("*").order("gross", { ascending: false })),
+      q(sb.from("sync_state").select("z_last_run_at,z_last_ok_at,z_last_error,z_next_partition_key").single()),
+    ]);
+    return { cur, prev, series, st };
+  }, [from, to, branch]);
+
+  async function syncNow() {
+    setBusy(true);
+    const { data: { session } } = await sb.auth.getSession();
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/z-sync`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token}`, apikey: SUPABASE_KEY }, body: "{}" }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+    setBusy(false);
+    toast(r.ok ? (r.z_added ? `Κατέβηκαν ${r.z_added} Ζ` : r.skipped ? "Τρέχει ήδη συγχρονισμός" : "Δεν υπάρχουν νέα Ζ") : "Σφάλμα: " + r.error);
+    d.reload();
+  }
+  async function toggleSeries(sr) {
+    if (sr.excluded) await sb.from("z_excluded_series").delete().eq("series", sr.series);
+    else await sb.from("z_excluded_series").insert({ series: sr.series, note: "εξαίρεση από τον χρήστη" });
+    d.reload();
+  }
+
+  const data = d.data;
+  const cur = data?.cur ?? [], prev = data?.prev ?? [];
+  const sum = (rows, k = "gross") => rows.reduce((a, r) => a + Number(r[k] ?? 0), 0);
+  const total = sum(cur), totalPrev = sum(prev);
+  const days = new Set(cur.map((r) => r.issue_date)).size;
+  // ανά κατάστημα
+  const byB = {}; const byBPrev = {}; const daysB = {};
+  cur.forEach((r) => { byB[r.branch_no] = (byB[r.branch_no] ?? 0) + Number(r.gross); (daysB[r.branch_no] ??= new Set()).add(r.issue_date); });
+  prev.forEach((r) => { byBPrev[r.branch_no] = (byBPrev[r.branch_no] ?? 0) + Number(r.gross); });
+  const stores = [...new Set([...Object.keys(byB), ...Object.keys(byBPrev)])].map(Number).sort((a, b) => (byB[b] ?? 0) - (byB[a] ?? 0));
+  // ημερήσια ή μηνιαία
+  const spanDays = (new Date(to) - new Date(from)) / 864e5 + 1;
+  const monthly = spanDays > 62;
+  const keyOf = (dte) => monthly ? dte.slice(0, 7) : dte;
+  const grid = {};
+  cur.forEach((r) => { const k = keyOf(r.issue_date); (grid[k] ??= {}); grid[k][r.branch_no] = (grid[k][r.branch_no] ?? 0) + Number(r.gross); });
+  const keys = Object.keys(grid).sort().reverse();
+  const points = [...keys].reverse().map((k) => ({ v: Object.values(grid[k]).reduce((a, b) => a + b, 0), label: monthly ? monthName(k) : dt(k), short: monthly ? k.slice(5) + "/" + k.slice(2, 4) : k.slice(8) + "/" + k.slice(5, 7) }));
+  const colStores = stores.filter((b) => byB[b]);
+  const st = data?.st;
+
+  return html`<div class="stack">
+    <div class="head"><div><h1>Ζ Ταμειακών</h1><p class="sub">Τζίρος λιανικής ανά κατάστημα από τα Ζ που διαβιβάζονται στο myDATA</p></div>
+      <button class="btn" disabled=${busy} onClick=${syncNow}>${busy ? "Συγχρονισμός…" : "↻ Λήψη Ζ τώρα"}</button></div>
+    ${st?.z_last_error && html`<div class="notice err"><b>Σφάλμα λήψης Ζ:</b> ${st.z_last_error}</div>`}
+    ${st?.z_next_partition_key && html`<div class="notice">Η λήψη των παλιών Ζ συνεχίζεται στο παρασκήνιο, τα σύνολα θα συμπληρωθούν σε λίγα λεπτά.</div>`}
+    <div class="tabs">${[["month", "Αυτός ο μήνας"], ["lastmonth", "Προηγ. μήνας"], ["30", "30 ημέρες"], ["year", "Φέτος"], ["lastyear", "Πέρσι"], ["custom", "Επιλογή…"]].map(([k, l]) => html`<button class=${preset === k ? "on" : ""} onClick=${() => setPreset(k)}>${l}</button>`)}</div>
+    <div class="filters">
+      ${preset === "custom" && html`<input class="input" type="date" value=${custom[0]} onChange=${(e) => setCustom([e.target.value, custom[1]])} /><input class="input" type="date" value=${custom[1]} onChange=${(e) => setCustom([custom[0], e.target.value])} />`}
+      <select class="input" value=${branch} onChange=${(e) => setBranch(e.target.value)}><option value="">Όλα τα καταστήματα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
+    </div>
+    ${d.loading && !data ? html`<div class="muted">Φόρτωση…</div>` : html`
+    <div class="grid g4">
+      <div class="card stat"><div class="lbl">Τζίρος (με ΦΠΑ)</div><div class="val">${eur(total, 0)}</div><div class="small">${totalPrev ? html`<${Change} upIsGood=${true} a=${total} b=${totalPrev} /> από πέρσι (${eur(totalPrev, 0)})` : html`<span class="muted">${dt(from)} – ${dt(to)}</span>`}</div></div>
+      <div class="card stat"><div class="lbl">Καθαρά</div><div class="val">${eur(sum(cur, "net"), 0)}</div><div class="small muted">ΦΠΑ ${eur(sum(cur, "vat"), 0)}</div></div>
+      <div class="card stat"><div class="lbl">Ημέρες με τζίρο</div><div class="val">${days}</div></div>
+      <div class="card stat"><div class="lbl">Μέσος όρος / ημέρα</div><div class="val">${eur(days ? total / days : 0, 0)}</div></div>
+    </div>
+    <div class="card"><h2>${monthly ? "Τζίρος ανά μήνα" : "Τζίρος ανά ημέρα"}</h2>${points.length ? html`<${ZBars} points=${points} />` : html`<div class="empty">Δεν υπάρχουν Ζ για την περίοδο.</div>`}</div>
+    <div class="card"><h2>Ανά κατάστημα</h2>${!stores.length ? html`<div class="empty">Δεν υπάρχουν Ζ για την περίοδο.</div>` : html`<div class="scroll-x"><table class="tbl">
+      <thead><tr><th>Κατάστημα</th><th class="num">Τζίρος</th><th class="num hide-sm">Μερίδιο</th><th class="num hide-sm">Ημέρες</th><th class="num hide-sm">Μ.Ο./ημέρα</th><th class="num">Πέρσι</th><th class="num">Μεταβολή</th></tr></thead>
+      <tbody>${stores.map((b) => html`<tr class="click" onClick=${() => setBranch(String(b))}>
+        <td><b>${bname(meta, b)}</b></td><td class="num"><b>${eur(byB[b] ?? 0)}</b></td>
+        <td class="num hide-sm">${total ? ((100 * (byB[b] ?? 0)) / total).toFixed(1) + "%" : "—"}</td>
+        <td class="num hide-sm">${daysB[b]?.size ?? 0}</td><td class="num hide-sm">${daysB[b]?.size ? eur((byB[b] ?? 0) / daysB[b].size, 0) : "—"}</td>
+        <td class="num muted">${byBPrev[b] ? eur(byBPrev[b]) : "—"}</td><td class="num"><${Change} upIsGood=${true} a=${byB[b] ?? 0} b=${byBPrev[b]} /></td></tr>`)}
+      <tr><td><b>Σύνολο</b></td><td class="num"><b>${eur(total)}</b></td><td class="hide-sm"></td><td class="num hide-sm">${days}</td><td class="hide-sm"></td><td class="num muted">${totalPrev ? eur(totalPrev) : "—"}</td><td class="num"><${Change} upIsGood=${true} a=${total} b=${totalPrev} /></td></tr>
+      </tbody></table></div>`}</div>
+    ${keys.length > 0 && html`<div class="card"><h2>${monthly ? "Ανά μήνα και κατάστημα" : "Ανά ημέρα και κατάστημα"}</h2><div class="scroll-x"><table class="tbl">
+      <thead><tr><th>${monthly ? "Μήνας" : "Ημέρα"}</th><th class="num">Σύνολο</th>${colStores.map((b) => html`<th class="num">${bname(meta, b)}</th>`)}</tr></thead>
+      <tbody>${keys.map((k) => { const row = grid[k]; const t = Object.values(row).reduce((a, x) => a + x, 0); return html`<tr>
+        <td class="mono" style="white-space:nowrap">${monthly ? monthName(k) : new Date(k + "T00:00:00").toLocaleDateString("el-GR", { weekday: "short", day: "2-digit", month: "2-digit", year: "2-digit" })}</td>
+        <td class="num"><b>${eur(t)}</b></td>${colStores.map((b) => html`<td class="num">${row[b] ? eur(row[b]) : html`<span class="muted">—</span>`}</td>`)}</tr>`; })}</tbody>
+    </table></div></div>`}
+    <details class="card"><summary><b>Πηγές Ζ (σειρές)</b> <span class="small muted">· έλεγχος για διπλομέτρηση</span></summary>
+      <p class="small muted">Το σύνολο αθροίζει όλες τις σειρές. Το <b>FIM_AADE_*</b> το δημιουργεί αυτόματα η ΑΑΔΕ από τις ταμειακές (esend). Το <b>Ζ-</b> και άλλες σειρές στέλνονται από λογιστή ή πρόγραμμα. Αν μια σειρά είναι διπλή εγγραφή του ίδιου τζίρου, εξαίρεσέ την.</p>
+      <div class="scroll-x"><table class="tbl"><thead><tr><th>Σειρά</th><th class="num">Ζ</th><th class="num">Καταστήματα</th><th>Από – Έως</th><th class="num">Σύνολο</th><th></th></tr></thead>
+      <tbody>${(data.series ?? []).map((sr) => html`<tr style=${sr.excluded ? "opacity:.5" : ""}><td class="mono">${sr.series ?? "—"}</td><td class="num">${sr.docs}</td><td class="num">${sr.branches}</td><td class="small">${dt(sr.first_date)} – ${dt(sr.last_date)}</td><td class="num">${eur(sr.gross, 0)}</td>
+        <td class="right"><button class="btn sm ghost" onClick=${() => toggleSeries(sr)}>${sr.excluded ? "Επαναφορά" : "Εξαίρεση"}</button></td></tr>`)}</tbody></table></div>
+      <p class="small muted">Τελευταία λήψη: ${dtt(st?.z_last_ok_at)}</p>
+    </details>`}
+  </div>`;
+}
+
 function Notifications({ refreshMeta }) {
   const d = useLoad(() => q(sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(200)), []);
   async function readAll() {
@@ -783,7 +913,7 @@ function ResetPassword() {
 
 const NAV = [
   ["#/", "Αρχική", "⌂"], ["#/invoices", "Τιμολόγια", "🧾"], ["#/suppliers", "Προμηθευτές", "🏷"], ["#/assign", "Αντιστοίχιση", "🗂"],
-  ["#/products", "Τιμές", "📈"], ["#/notifications", "Ειδοποιήσεις", "🔔"], ["#/settings", "Ρυθμίσεις", "⚙"],
+  ["#/products", "Τιμές", "📈"], ["#/z", "Ζ Ταμειακών", "💶"], ["#/notifications", "Ειδοποιήσεις", "🔔"], ["#/settings", "Ρυθμίσεις", "⚙"],
 ];
 
 function App() {
@@ -837,6 +967,7 @@ function App() {
     case "notifications": page = html`<${Notifications} ...${props} />`; break;
     case "settings": page = html`<${Settings} ...${props} />`; break;
     case "assign": page = html`<${Assign} ...${props} />`; break;
+    case "z": page = html`<${ZPage} ...${props} />`; break;
     case "reset": page = html`<${ResetPassword} />`; break;
     default: page = html`<div class="empty">Η σελίδα δεν βρέθηκε.</div>`;
   }
@@ -851,7 +982,7 @@ function App() {
       <div class="foot">${session.user.email}</div>
     </aside>
     <main class="main">${page}</main>
-    <nav class="bottom-nav">${NAV.filter(([h]) => h !== "#/assign").map(([href, label, ic]) => html`<a href=${href} class=${active(href) ? "on" : ""}><span class="ic">${ic}</span>${label === "Ειδοποιήσεις" ? "Ειδοπ." : label === "Προμηθευτές" ? "Προμηθ." : label}${badge(href)}</a>`)}</nav>
+    <nav class="bottom-nav">${NAV.filter(([h]) => h !== "#/assign").map(([href, label, ic]) => html`<a href=${href} class=${active(href) ? "on" : ""}><span class="ic">${ic}</span>${label === "Ειδοποιήσεις" ? "Ειδοπ." : label === "Προμηθευτές" ? "Προμηθ." : label === "Ζ Ταμειακών" ? "Ζ" : label === "Ρυθμίσεις" ? "Ρυθμ." : label}${badge(href)}</a>`)}</nav>
   </div>`;
 }
 
