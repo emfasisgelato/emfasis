@@ -18,7 +18,7 @@ const dtt = (s) => s ? new Date(s).toLocaleString("el-GR", { day: "2-digit", mon
 const pct = (a, b) => (a === null || b === null || a === undefined || b === undefined || Number(b) === 0) ? null : ((Number(a) - Number(b)) / Number(b)) * 100;
 const supName = (s, vat) => (s && s.name) || `ΑΦΜ ${vat ?? s?.vat ?? ""}`;
 const bname = (meta, b) => (b === null || b === undefined || b === "none") ? "Χωρίς κατάστημα" : (meta.branchMap[b] ?? `#${b}`);
-const SRC_LABEL = { mydata: "από myDATA", delivery: "από δελτίο αποστολής", rule: "από κανόνα", supplier: "από προεπιλογή προμηθευτή", manual: "χειροκίνητα", fallback: "δεν αναγνωρίστηκε · μπήκε στο κεντρικό", none: "χωρίς αντιστοίχιση" };
+const SRC_LABEL = { mydata: "από myDATA", delivery: "από δελτίο αποστολής", rule: "από κανόνα", supplier: "από προεπιλογή προμηθευτή", manual: "χειροκίνητα", fallback: "κεντρικό κατάστημα", none: "χωρίς αντιστοίχιση" };
 const monthStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10); };
 
 const INV_TYPES = {
@@ -77,7 +77,7 @@ async function loadMeta() {
     q(sb.from("branches").select("*").order("branch_no")),
     q(sb.from("suppliers").select("vat,name,default_branch_no")),
     sb.from("notifications").select("id", { count: "exact", head: true }).is("read_at", null),
-    sb.from("invoices").select("id", { count: "exact", head: true }).in("branch_source", ["none", "fallback"]).eq("cancelled", false),
+    sb.from("invoices").select("id", { count: "exact", head: true }).is("branch_no", null).eq("cancelled", false),
   ]);
   return {
     branches, branchMap: Object.fromEntries(branches.map((b) => [b.branch_no, b.name])),
@@ -144,7 +144,7 @@ function InvoiceTable({ rows, meta, showSupplier = true }) {
     <tbody>${rows.map((r) => html`<tr class="click" onClick=${() => (location.hash = `#/invoice/${r.id}`)}>
       <td class="mono">${dt(r.issue_date)}</td>
       ${showSupplier && html`<td><b>${supName(meta.supMap[r.supplier_vat], r.supplier_vat)}</b></td>`}
-      <td class="hide-sm">${r.branch_no === null ? html`<span class="pill warn">Χωρίς κατάστημα</span>` : r.branch_source === "fallback" ? html`${bname(meta, r.branch_no)} <span class="muted small" title="Δεν αναγνωρίστηκε κατάστημα">·  προεπιλογή</span>` : bname(meta, r.branch_no)}</td>
+      <td class="hide-sm">${r.branch_no === null ? html`<span class="pill warn">Χωρίς κατάστημα</span>` : bname(meta, r.branch_no)}</td>
       <td class="hide-sm small">${r.series ?? ""} ${r.aa ?? ""} <span class="muted">· ${typeLabel(r.inv_type)}</span></td>
       <td class="num"><b>${eur(r.total_gross)}</b></td>
       <td class="right"><${Status} inv=${r} /></td>
@@ -189,7 +189,7 @@ function Dashboard({ meta, refreshMeta }) {
       <button class="btn" disabled=${syncing} onClick=${syncNow}>${syncing ? "Συγχρονισμός…" : "↻ Συγχρονισμός τώρα"}</button>
     </div>
     ${!creds?.configured && html`<div class="notice">Δεν έχουν οριστεί ακόμα οι κωδικοί myDATA. <a href="#/settings"><b>Πήγαινε στις Ρυθμίσεις</b></a> για να τους βάλεις.</div>`}
-    ${meta.unassigned > 0 && html`<div class="notice"><b>${meta.unassigned} τιμολόγια μπήκαν στο κεντρικό από προεπιλογή</b>, γιατί ο προμηθευτής δεν δήλωσε κατάστημα. <a href="#/assign"><b>Μετέφερέ τα ανά προμηθευτή →</b></a></div>`}
+    ${meta.unassigned > 0 && html`<div class="notice"><b>${meta.unassigned} τιμολόγια χωρίς κατάστημα.</b> <a href="#/assign"><b>Αντιστοίχισέ τα →</b></a></div>`}
     ${state.last_error && creds?.configured && html`<div class="notice err"><b>Τελευταίο σφάλμα συγχρονισμού:</b> ${state.last_error}</div>`}
     <div class="grid g4">
       <div class="card stat"><div class="lbl">Αγορές μήνα</div><div class="val">${eur(total, 0)}</div></div>
@@ -350,7 +350,7 @@ function Assign({ meta, refreshMeta }) {
   const [busy, setBusy] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const d = useLoad(() => q(sb.from("supplier_stats").select("*").order("total_gross", { ascending: false, nullsFirst: false })), []);
-  const rows = (d.data ?? []).filter((s) => showAll || s.unassigned > 0);
+  const rows = (d.data ?? []).filter((s) => showAll || s.unassigned > 0 || s.in_central > 0);
   async function save() {
     const entries = Object.entries(pick).filter(([, v]) => v !== "");
     if (!entries.length) return toast("Δεν διάλεξες κατάστημα");
@@ -367,14 +367,14 @@ function Assign({ meta, refreshMeta }) {
   }
   return html`<div>
     <div class="head"><div><h1>Αντιστοίχιση καταστημάτων</h1>
-      <p class="sub">${meta.unassigned} τιμολόγια μπήκαν στο κεντρικό από προεπιλογή (δεν αναγνωρίστηκε κατάστημα). Διάλεξε κατάστημα ανά προμηθευτή και πάτα Αποθήκευση: ισχύει για όλα τα τιμολόγιά του, παλιά και νέα. Για εξαιρέσεις, άλλαξε το κατάστημα μέσα στο τιμολόγιο.</p></div>
+      <p class="sub">Τα τιμολόγια που δεν δηλώνουν κατάστημα πηγαίνουν στο κεντρικό. Αν κάποιος προμηθευτής πάει σε άλλο κατάστημα, διάλεξέ το εδώ και πάτα Αποθήκευση: ισχύει για όλα τα τιμολόγιά του, παλιά και νέα. Για εξαιρέσεις, άλλαξε το κατάστημα μέσα στο τιμολόγιο.</p></div>
       <div class="row"><label class="row small" style="gap:6px"><input type="checkbox" checked=${showAll} onChange=${(e) => setShowAll(e.target.checked)} />Όλοι οι προμηθευτές</label>
       <button class="btn" disabled=${busy} onClick=${save}>${busy ? "Αποθήκευση…" : `Αποθήκευση${Object.values(pick).filter((v) => v !== "").length ? ` (${Object.values(pick).filter((v) => v !== "").length})` : ""}`}</button></div></div>
     <div class="card">${!rows.length ? html`<div class="empty">${d.loading ? "Φόρτωση…" : "Όλα τα τιμολόγια έχουν αναγνωρισμένο κατάστημα 🎉"}</div>` : html`
       <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="num">Στο κεντρικό</th><th class="num hide-sm">Σύνολο</th><th>Κατάστημα</th></tr></thead>
       <tbody>${rows.map((s) => html`<tr>
         <td><a href=${`#/supplier/${s.vat}`}><b>${supName(s)}</b></a><div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
-        <td class="num">${s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned}</span>` : "—"}</td>
+        <td class="num">${s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} χωρίς</span>` : s.in_central > 0 ? s.in_central : "—"}</td>
         <td class="num hide-sm">${eur(s.total_gross ?? 0, 0)}</td>
         <td><select class="input" value=${pick[s.vat] ?? (s.default_branch_no ?? "")} onChange=${(e) => setPick({ ...pick, [s.vat]: e.target.value })}>
           <option value="">${s.default_branch_no !== null && s.default_branch_no !== undefined ? "" : "— Διάλεξε —"}</option>
@@ -396,7 +396,7 @@ function Suppliers({ meta }) {
       <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="hide-sm">Κατάστημα</th><th class="num">Τιμολόγια</th><th class="num">Μήνας</th><th class="num hide-sm">Σύνολο</th><th class="hide-sm">Τελευταίο</th></tr></thead>
       <tbody>${rows.map((s) => html`<tr class="click" onClick=${() => (location.hash = `#/supplier/${s.vat}`)}>
         <td><b>${supName(s)}</b> ${s.unseen > 0 && html`<span class="badge">${s.unseen}</span>`}<div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
-        <td class="hide-sm small">${s.default_branch_no !== null && s.default_branch_no !== undefined ? bname(meta, s.default_branch_no) : s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} στο κεντρικό</span>` : "—"}</td>
+        <td class="hide-sm small">${s.default_branch_no !== null && s.default_branch_no !== undefined ? bname(meta, s.default_branch_no) : s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} χωρίς</span>` : "—"}</td>
         <td class="num">${s.invoices}</td><td class="num">${eur(s.month_gross ?? 0)}</td>
         <td class="num hide-sm">${eur(s.total_gross ?? 0)}</td><td class="hide-sm">${dt(s.last_invoice)}</td></tr>`)}</tbody></table></div>`}
     </div></div>`;
