@@ -17,6 +17,8 @@ const dt = (s) => s ? new Date(s.length === 10 ? s + "T00:00:00" : s).toLocaleDa
 const dtt = (s) => s ? new Date(s).toLocaleString("el-GR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const pct = (a, b) => (a === null || b === null || a === undefined || b === undefined || Number(b) === 0) ? null : ((Number(a) - Number(b)) / Number(b)) * 100;
 const supName = (s, vat) => (s && s.name) || `ΑΦΜ ${vat ?? s?.vat ?? ""}`;
+const bname = (meta, b) => (b === null || b === undefined || b === "none") ? "Χωρίς κατάστημα" : (meta.branchMap[b] ?? `#${b}`);
+const SRC_LABEL = { mydata: "από myDATA", delivery: "από δελτίο αποστολής", rule: "από κανόνα", supplier: "από προεπιλογή προμηθευτή", manual: "χειροκίνητα", none: "χωρίς αντιστοίχιση" };
 const monthStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10); };
 
 const INV_TYPES = {
@@ -71,15 +73,17 @@ async function callSync(action = "sync", extra = {}) {
 
 /* ---------- shared data ---------- */
 async function loadMeta() {
-  const [branches, suppliers, unread] = await Promise.all([
+  const [branches, suppliers, unread, unassigned] = await Promise.all([
     q(sb.from("branches").select("*").order("branch_no")),
-    q(sb.from("suppliers").select("vat,name")),
+    q(sb.from("suppliers").select("vat,name,default_branch_no")),
     sb.from("notifications").select("id", { count: "exact", head: true }).is("read_at", null),
+    sb.from("invoices").select("id", { count: "exact", head: true }).is("branch_no", null).eq("cancelled", false),
   ]);
   return {
     branches, branchMap: Object.fromEntries(branches.map((b) => [b.branch_no, b.name])),
     supMap: Object.fromEntries(suppliers.map((s) => [s.vat, s])),
     unread: unread.count ?? 0,
+    unassigned: unassigned.count ?? 0,
   };
 }
 
@@ -127,9 +131,9 @@ function PriceChart({ points, branchMap }) {
       ${ticks.map((v) => html`<g><line class="axis" x1=${P.l} x2=${W - P.r} y1=${Y(v)} y2=${Y(v)} /><text x=${P.l - 8} y=${Y(v) + 4} text-anchor="end">${eur(v)}</text></g>`)}
       ${xt.map((t, i) => html`<text x=${X(t)} y=${H - 8} text-anchor=${i === 0 ? "start" : i === 2 ? "end" : "middle"}>${dt(new Date(t).toISOString().slice(0, 10))}</text>`)}
       <path d=${path} fill="none" stroke="#9fb3aa" stroke-width="2" />
-      ${sorted.map((p) => html`<circle cx=${X(new Date(p.issue_date).getTime())} cy=${Y(Number(p.unit_price))} r="5" fill=${color(p.branch_no)} stroke="#fff" stroke-width="2"><title>${dt(p.issue_date)} · ${branchMap[p.branch_no] ?? p.branch_no} · ${price(p.unit_price)}</title></circle>`)}
+      ${sorted.map((p) => html`<circle cx=${X(new Date(p.issue_date).getTime())} cy=${Y(Number(p.unit_price))} r="5" fill=${color(p.branch_no)} stroke="#fff" stroke-width="2"><title>${dt(p.issue_date)} · ${branchMap[p.branch_no] ?? "Χωρίς κατάστημα"} · ${price(p.unit_price)}</title></circle>`)}
     </svg>
-    ${branches.length > 1 && html`<div class="legend">${branches.map((b) => html`<span><i style=${{ background: color(b) }}></i>${branchMap[b] ?? b}</span>`)}</div>`}
+    ${branches.length > 1 && html`<div class="legend">${branches.map((b) => html`<span><i style=${{ background: color(b) }}></i>${branchMap[b] ?? "Χωρίς κατάστημα"}</span>`)}</div>`}
   </div>`;
 }
 
@@ -140,7 +144,7 @@ function InvoiceTable({ rows, meta, showSupplier = true }) {
     <tbody>${rows.map((r) => html`<tr class="click" onClick=${() => (location.hash = `#/invoice/${r.id}`)}>
       <td class="mono">${dt(r.issue_date)}</td>
       ${showSupplier && html`<td><b>${supName(meta.supMap[r.supplier_vat], r.supplier_vat)}</b></td>`}
-      <td class="hide-sm">${meta.branchMap[r.branch_no] ?? r.branch_no}</td>
+      <td class="hide-sm">${r.branch_no === null ? html`<span class="pill warn">Χωρίς κατάστημα</span>` : bname(meta, r.branch_no)}</td>
       <td class="hide-sm small">${r.series ?? ""} ${r.aa ?? ""} <span class="muted">· ${typeLabel(r.inv_type)}</span></td>
       <td class="num"><b>${eur(r.total_gross)}</b></td>
       <td class="right"><${Status} inv=${r} /></td>
@@ -177,7 +181,7 @@ function Dashboard({ meta, refreshMeta }) {
   const sign = (r) => (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0);
   const total = month.reduce((a, r) => a + sign(r), 0);
   const byBranch = {};
-  month.forEach((r) => { byBranch[r.branch_no] = (byBranch[r.branch_no] ?? 0) + sign(r); });
+  month.forEach((r) => { const k = r.branch_no ?? "none"; byBranch[k] = (byBranch[k] ?? 0) + sign(r); });
 
   return html`<div class="stack">
     <div class="head">
@@ -185,6 +189,7 @@ function Dashboard({ meta, refreshMeta }) {
       <button class="btn" disabled=${syncing} onClick=${syncNow}>${syncing ? "Συγχρονισμός…" : "↻ Συγχρονισμός τώρα"}</button>
     </div>
     ${!creds?.configured && html`<div class="notice">Δεν έχουν οριστεί ακόμα οι κωδικοί myDATA. <a href="#/settings"><b>Πήγαινε στις Ρυθμίσεις</b></a> για να τους βάλεις.</div>`}
+    ${meta.unassigned > 0 && html`<div class="notice"><b>${meta.unassigned} τιμολόγια χωρίς κατάστημα.</b> Οι προμηθευτές δεν δηλώνουν σε ποιο κατάστημα πήγε το τιμολόγιο. <a href="#/assign"><b>Αντιστοίχισέ τα ανά προμηθευτή →</b></a></div>`}
     ${state.last_error && creds?.configured && html`<div class="notice err"><b>Τελευταίο σφάλμα συγχρονισμού:</b> ${state.last_error}</div>`}
     <div class="grid g4">
       <div class="card stat"><div class="lbl">Αγορές μήνα</div><div class="val">${eur(total, 0)}</div></div>
@@ -195,7 +200,7 @@ function Dashboard({ meta, refreshMeta }) {
     <div class="grid g2">
       <div class="card"><h2>Αγορές μήνα ανά κατάστημα</h2>
         ${Object.keys(byBranch).length ? html`<div class="list">${Object.entries(byBranch).sort((a, b) => b[1] - a[1]).map(([b, v]) => html`
-          <a href=${`#/invoices?branch=${b}`}><div class="grow"><div class="t">${meta.branchMap[b] ?? b}</div></div><b class="mono">${eur(v)}</b></a>`)}</div>`
+          <a href=${`#/invoices?branch=${b}`}><div class="grow"><div class="t">${bname(meta, b)}</div></div><b class="mono">${eur(v)}</b></a>`)}</div>`
           : html`<div class="empty">Καμία αγορά αυτόν τον μήνα.</div>`}
       </div>
       <div class="card"><div class="spread"><h2>Ειδοποιήσεις</h2><a class="small muted" href="#/notifications">Όλες →</a></div>
@@ -214,7 +219,7 @@ function Invoices({ meta, params }) {
   const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "" });
   const d = useLoad(async () => {
     let qq = sb.from("invoices").select("*").order("issue_date", { ascending: false }).order("id", { ascending: false }).limit(500);
-    if (f.branch !== "") qq = qq.eq("branch_no", Number(f.branch));
+    if (f.branch === "none") qq = qq.is("branch_no", null); else if (f.branch !== "") qq = qq.eq("branch_no", Number(f.branch));
     if (f.supplier) qq = qq.eq("supplier_vat", f.supplier);
     if (f.from) qq = qq.gte("issue_date", f.from);
     if (f.to) qq = qq.lte("issue_date", f.to);
@@ -233,7 +238,7 @@ function Invoices({ meta, params }) {
   return html`<div>
     <div class="head"><div><h1>Τιμολόγια</h1><p class="sub">${rows.length} παραστατικά · σύνολο ${eur(sum)}</p></div></div>
     <div class="filters">
-      <select class="input" value=${f.branch} onChange=${set("branch")}><option value="">Όλα τα καταστήματα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
+      <select class="input" value=${f.branch} onChange=${set("branch")}><option value="">Όλα τα καταστήματα</option><option value="none">Χωρίς κατάστημα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
       <select class="input" value=${f.supplier} onChange=${set("supplier")}><option value="">Όλοι οι προμηθευτές</option>${sups.map((s) => html`<option value=${s.vat}>${supName(s)}</option>`)}</select>
       <input class="input" type="date" value=${f.from} onChange=${set("from")} title="Από" />
       <input class="input" type="date" value=${f.to} onChange=${set("to")} title="Έως" />
@@ -275,7 +280,7 @@ function InvoiceView({ id, meta, refreshMeta }) {
     <a class="back" href="javascript:history.back()">← Πίσω</a>
     <div class="head">
       <div><h1>${supName(sup, inv.supplier_vat)}</h1>
-        <p class="sub">${typeLabel(inv.inv_type)} · ${inv.series ?? ""} ${inv.aa ?? ""} · ${dt(inv.issue_date)} · ${meta.branchMap[inv.branch_no] ?? inv.branch_no}</p></div>
+        <p class="sub">${typeLabel(inv.inv_type)} · ${inv.series ?? ""} ${inv.aa ?? ""} · ${dt(inv.issue_date)}</p></div>
       <div class="row">
         ${inv.download_url && html`<a class="btn" href=${inv.download_url} target="_blank" rel="noopener">⬇ PDF</a>`}
         ${inv.qr_url && html`<a class="btn ghost" href=${inv.qr_url} target="_blank" rel="noopener">Προβολή ΑΑΔΕ</a>`}
@@ -289,6 +294,7 @@ function InvoiceView({ id, meta, refreshMeta }) {
       <div class="card stat"><div class="lbl">ΜΑΡΚ</div><div class="val mono" style="font-size:15px;padding-top:8px;word-break:break-all">${inv.mark}</div></div>
     </div>
     ${inv.cancelled && html`<div class="notice err">Το παραστατικό έχει ακυρωθεί στο myDATA.</div>`}
+    <${BranchPicker} inv=${inv} meta=${meta} onDone=${() => { d.reload(); refreshMeta(); }} />
     <div class="card">
       <div class="spread"><h2>Είδη</h2><div class="row"><${ItemsPill} s=${inv.items_status} />
         ${(inv.items_status === "error" || inv.items_status === "pending") && inv.download_url && html`<button class="btn sm ghost" disabled=${busy} onClick=${retry}>${busy ? "…" : "Ξαναδοκίμασε"}</button>`}</div></div>
@@ -311,21 +317,92 @@ function InvoiceView({ id, meta, refreshMeta }) {
   </div>`;
 }
 
+function BranchPicker({ inv, meta, onDone }) {
+  const [b, setB] = useState(inv.branch_no === null ? "" : String(inv.branch_no));
+  const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const sup = meta.supMap[inv.supplier_vat];
+  async function save() {
+    setBusy(true);
+    const { data, error } = await sb.rpc("set_invoice_branch", { p_invoice: inv.id, p_branch: b === "" ? null : Number(b), p_remember: remember });
+    setBusy(false);
+    if (error) return toast(error.message);
+    toast(remember && data ? `Αποθηκεύτηκε · ενημερώθηκαν άλλα ${data} τιμολόγια του προμηθευτή` : "Αποθηκεύτηκε");
+    onDone();
+  }
+  const changed = (b === "" ? null : Number(b)) !== inv.branch_no;
+  return html`<div class=${"card" + (inv.branch_no === null ? " warnbox" : "")}>
+    <div class="spread"><h2 style="margin:0">Κατάστημα</h2><span class="small muted">${SRC_LABEL[inv.branch_source] ?? ""}</span></div>
+    <div class="row" style="margin-top:10px">
+      <select class="input" style="flex:1 1 220px" value=${b} onChange=${(e) => setB(e.target.value)}>
+        <option value="">— Χωρίς κατάστημα —</option>
+        ${meta.branches.map((x) => html`<option value=${x.branch_no}>${x.name}</option>`)}
+      </select>
+      <label class="row small" style="gap:6px;cursor:pointer"><input type="checkbox" checked=${remember} onChange=${(e) => setRemember(e.target.checked)} />
+        Πάντα για ${sup?.name ?? "αυτόν τον προμηθευτή"}</label>
+      <button class="btn" disabled=${busy || (!changed && !remember)} onClick=${save}>${busy ? "…" : "Αποθήκευση"}</button>
+    </div>
+  </div>`;
+}
+
+function Assign({ meta, refreshMeta }) {
+  const [pick, setPick] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const d = useLoad(() => q(sb.from("supplier_stats").select("*").order("total_gross", { ascending: false, nullsFirst: false })), []);
+  const rows = (d.data ?? []).filter((s) => showAll || s.unassigned > 0);
+  async function save() {
+    const entries = Object.entries(pick).filter(([, v]) => v !== "");
+    if (!entries.length) return toast("Δεν διάλεξες κατάστημα");
+    setBusy(true);
+    for (const [vat, b] of entries) {
+      const { error } = await sb.from("suppliers").update({ default_branch_no: b === "clear" ? null : Number(b) }).eq("vat", vat);
+      if (error) { setBusy(false); return toast(error.message); }
+    }
+    const { data: n, error } = await sb.rpc("reassign_branches");
+    setBusy(false);
+    if (error) return toast(error.message);
+    toast(`Ενημερώθηκαν ${n ?? 0} τιμολόγια`);
+    setPick({}); d.reload(); refreshMeta();
+  }
+  return html`<div>
+    <div class="head"><div><h1>Αντιστοίχιση καταστημάτων</h1>
+      <p class="sub">${meta.unassigned} τιμολόγια χωρίς κατάστημα. Διάλεξε κατάστημα ανά προμηθευτή και πάτα Αποθήκευση: ισχύει για όλα τα τιμολόγιά του, παλιά και νέα. Για εξαιρέσεις, άλλαξε το κατάστημα μέσα στο τιμολόγιο.</p></div>
+      <div class="row"><label class="row small" style="gap:6px"><input type="checkbox" checked=${showAll} onChange=${(e) => setShowAll(e.target.checked)} />Όλοι οι προμηθευτές</label>
+      <button class="btn" disabled=${busy} onClick=${save}>${busy ? "Αποθήκευση…" : `Αποθήκευση${Object.values(pick).filter((v) => v !== "").length ? ` (${Object.values(pick).filter((v) => v !== "").length})` : ""}`}</button></div></div>
+    <div class="card">${!rows.length ? html`<div class="empty">${d.loading ? "Φόρτωση…" : "Όλα τα τιμολόγια έχουν κατάστημα 🎉"}</div>` : html`
+      <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="num">Χωρίς κατ.</th><th class="num hide-sm">Σύνολο</th><th>Κατάστημα</th></tr></thead>
+      <tbody>${rows.map((s) => html`<tr>
+        <td><a href=${`#/supplier/${s.vat}`}><b>${supName(s)}</b></a><div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
+        <td class="num">${s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned}</span>` : "—"}</td>
+        <td class="num hide-sm">${eur(s.total_gross ?? 0, 0)}</td>
+        <td><select class="input" value=${pick[s.vat] ?? (s.default_branch_no ?? "")} onChange=${(e) => setPick({ ...pick, [s.vat]: e.target.value })}>
+          <option value="">${s.default_branch_no !== null && s.default_branch_no !== undefined ? "" : "— Διάλεξε —"}</option>
+          ${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}
+          ${s.default_branch_no !== null && s.default_branch_no !== undefined && html`<option value="clear">✕ Χωρίς προεπιλογή</option>`}
+        </select></td></tr>`)}</tbody></table></div>`}
+    </div></div>`;
+}
+
 function Suppliers({ meta }) {
   const [t, setT] = useState("");
   const d = useLoad(() => q(sb.from("supplier_stats").select("*").order("last_invoice", { ascending: false, nullsFirst: false })), []);
-  const rows = (d.data ?? []).filter((s) => `${s.name ?? ""} ${s.vat}`.toLowerCase().includes(t.toLowerCase()));
+  const rows = (d.data ?? []).filter((s) => `${s.name ?? ""} ${s.legal_name ?? ""} ${s.vat}`.toLowerCase().includes(t.toLowerCase()));
   return html`<div>
-    <div class="head"><div><h1>Προμηθευτές</h1><p class="sub">${rows.length} προμηθευτές · δημιουργούνται αυτόματα από τα τιμολόγια</p></div></div>
+    <div class="head"><div><h1>Προμηθευτές</h1><p class="sub">${rows.length} προμηθευτές · δημιουργούνται αυτόματα από τα τιμολόγια</p></div>
+      ${meta.unassigned > 0 && html`<a class="btn ghost" href="#/assign">Αντιστοίχιση καταστημάτων (${meta.unassigned})</a>`}</div>
     <div class="filters"><input class="input" placeholder="Αναζήτηση ονόματος ή ΑΦΜ" value=${t} onInput=${(e) => setT(e.target.value)} /></div>
     <div class="card">${!rows.length ? html`<div class="empty">${d.loading ? "Φόρτωση…" : "Δεν υπάρχουν προμηθευτές ακόμη."}</div>` : html`
-      <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="hide-sm">ΑΦΜ</th><th class="num">Τιμολόγια</th><th class="num">Μήνας</th><th class="num hide-sm">Σύνολο</th><th class="hide-sm">Τελευταίο</th></tr></thead>
+      <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="hide-sm">Κατάστημα</th><th class="num">Τιμολόγια</th><th class="num">Μήνας</th><th class="num hide-sm">Σύνολο</th><th class="hide-sm">Τελευταίο</th></tr></thead>
       <tbody>${rows.map((s) => html`<tr class="click" onClick=${() => (location.hash = `#/supplier/${s.vat}`)}>
-        <td><b>${supName(s)}</b> ${s.unseen > 0 && html`<span class="badge">${s.unseen}</span>`}</td>
-        <td class="hide-sm mono">${s.vat}</td><td class="num">${s.invoices}</td><td class="num">${eur(s.month_gross ?? 0)}</td>
+        <td><b>${supName(s)}</b> ${s.unseen > 0 && html`<span class="badge">${s.unseen}</span>`}<div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
+        <td class="hide-sm small">${s.default_branch_no !== null && s.default_branch_no !== undefined ? bname(meta, s.default_branch_no) : s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} χωρίς</span>` : "—"}</td>
+        <td class="num">${s.invoices}</td><td class="num">${eur(s.month_gross ?? 0)}</td>
         <td class="num hide-sm">${eur(s.total_gross ?? 0)}</td><td class="hide-sm">${dt(s.last_invoice)}</td></tr>`)}</tbody></table></div>`}
     </div></div>`;
 }
+
+const SUP_FIELDS = [["name", "Επωνυμία (εμφάνιση)"], ["phone", "Τηλέφωνο"], ["email", "Email"], ["address", "Διεύθυνση"], ["city", "Πόλη"], ["postal_code", "Τ.Κ."], ["website", "Ιστοσελίδα"], ["notes", "Σημειώσεις"]];
 
 function SupplierView({ vat, meta, refreshMeta }) {
   const [tab, setTab] = useState("invoices");
@@ -345,26 +422,37 @@ function SupplierView({ vat, meta, refreshMeta }) {
   const total = live.reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
   const year = new Date().getFullYear() + "";
   const totalYear = live.filter((r) => (r.issue_date ?? "").startsWith(year)).reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
+  const perBranch = {};
+  live.forEach((r) => { const k = r.branch_no ?? "none"; perBranch[k] = (perBranch[k] ?? 0) + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0); });
 
   async function save(e) {
     e.preventDefault();
-    const { error } = await sb.from("suppliers").update({ ...edit, name_source: "manual" }).eq("vat", vat);
+    const patch = { ...edit, default_branch_no: edit.default_branch_no === "" ? null : Number(edit.default_branch_no) };
+    if (patch.name !== s.name) patch.name_source = "manual";
+    const { error } = await sb.from("suppliers").update(patch).eq("vat", vat);
     if (error) return toast(error.message);
+    if (patch.default_branch_no !== s.default_branch_no) await sb.rpc("reassign_branches");
     setEdit(null); toast("Αποθηκεύτηκε"); d.reload(); refreshMeta();
   }
+  const info = [
+    ["Νομική επωνυμία", s.legal_name], ["Διακριτικός τίτλος", s.trade_name && s.trade_name !== s.legal_name ? s.trade_name : null],
+    ["ΑΦΜ", s.vat], ["Διεύθυνση", [s.address, s.postal_code, s.city].filter(Boolean).join(", ")],
+    ["Τηλέφωνο", s.phone], ["Email", s.email], ["Ιστοσελίδα", s.website],
+    ["Πάροχος e-τιμολόγησης", s.einvoice_provider], ["Προεπιλεγμένο κατάστημα", s.default_branch_no !== null ? bname(meta, s.default_branch_no) : null],
+  ].filter(([, v]) => v);
 
   return html`<div class="stack">
     <a class="back" href="#/suppliers">← Προμηθευτές</a>
     <div class="head">
-      <div><h1>${supName(s)}</h1><p class="sub">ΑΦΜ ${s.vat}${s.phone ? ` · ${s.phone}` : ""}${s.email ? ` · ${s.email}` : ""}</p></div>
-      <button class="btn ghost" onClick=${() => setEdit({ name: s.name ?? "", phone: s.phone ?? "", email: s.email ?? "", notes: s.notes ?? "" })}>✎ Επεξεργασία</button>
+      <div><h1>${supName(s)}</h1><p class="sub">ΑΦΜ ${s.vat}${s.city ? ` · ${s.city}` : ""}</p></div>
+      <button class="btn ghost" onClick=${() => setEdit({ ...Object.fromEntries(SUP_FIELDS.map(([k]) => [k, s[k] ?? ""])), default_branch_no: s.default_branch_no ?? "" })}>✎ Επεξεργασία</button>
     </div>
     ${edit && html`<form class="card" onSubmit=${save}>
       <div class="grid g2">
-        <div class="field"><label class="f">Επωνυμία</label><input class="input" value=${edit.name} onInput=${(e) => setEdit({ ...edit, name: e.target.value })} /></div>
-        <div class="field"><label class="f">Τηλέφωνο</label><input class="input" value=${edit.phone} onInput=${(e) => setEdit({ ...edit, phone: e.target.value })} /></div>
-        <div class="field"><label class="f">Email</label><input class="input" value=${edit.email} onInput=${(e) => setEdit({ ...edit, email: e.target.value })} /></div>
-        <div class="field"><label class="f">Σημειώσεις</label><input class="input" value=${edit.notes} onInput=${(e) => setEdit({ ...edit, notes: e.target.value })} /></div>
+        ${SUP_FIELDS.map(([k, label]) => html`<div class="field"><label class="f">${label}</label><input class="input" value=${edit[k]} onInput=${(e) => setEdit({ ...edit, [k]: e.target.value })} /></div>`)}
+        <div class="field"><label class="f">Προεπιλεγμένο κατάστημα</label>
+          <select class="input" value=${edit.default_branch_no} onChange=${(e) => setEdit({ ...edit, default_branch_no: e.target.value })}>
+            <option value="">— Κανένα —</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select></div>
       </div>
       <div class="row"><button class="btn">Αποθήκευση</button><button type="button" class="btn ghost" onClick=${() => setEdit(null)}>Άκυρο</button></div>
     </form>`}
@@ -374,6 +462,12 @@ function SupplierView({ vat, meta, refreshMeta }) {
       <div class="card stat"><div class="lbl">Αγορές ${year}</div><div class="val">${eur(totalYear, 0)}</div></div>
       <div class="card stat"><div class="lbl">Σύνολο</div><div class="val">${eur(total, 0)}</div></div>
       <div class="card stat"><div class="lbl">Είδη</div><div class="val">${prods.length}</div></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Στοιχεία</h2>${info.length ? html`<table class="tbl"><tbody>${info.map(([k, v]) => html`<tr><td class="muted small" style="width:40%">${k}</td><td>${
+        k === "Email" ? html`<a href=${`mailto:${v}`}>${v}</a>` : k === "Τηλέφωνο" ? html`<a href=${`tel:${v}`}>${v}</a>` : k === "Ιστοσελίδα" ? html`<a href=${String(v).startsWith("http") ? v : `https://${v}`} target="_blank" rel="noopener">${v}</a>` : v}</td></tr>`)}</tbody></table>` : html`<div class="empty">Δεν βρέθηκαν στοιχεία ακόμη.</div>`}</div>
+      <div class="card"><h2>Αγορές ανά κατάστημα</h2><div class="list">${Object.entries(perBranch).sort((a, b) => b[1] - a[1]).map(([b, v]) => html`
+        <a href=${`#/invoices?branch=${b}&supplier=${s.vat}`}><div class="grow"><div class="t">${bname(meta, b)}</div></div><b class="mono">${eur(v)}</b></a>`)}</div></div>
     </div>
     <div class="tabs">
       <button class=${tab === "invoices" ? "on" : ""} onClick=${() => setTab("invoices")}>Τιμολόγια</button>
@@ -449,7 +543,7 @@ function ProductView({ id, meta }) {
     <div class="card"><h2>Ιστορικό αγορών</h2><div class="scroll-x"><table class="tbl">
       <thead><tr><th>Ημ/νία</th><th>Κατάστημα</th><th class="num">Ποσότητα</th><th class="num">Τιμή</th><th class="num">Μεταβολή</th><th class="num hide-sm">Αξία</th></tr></thead>
       <tbody>${hist.map((r, i) => html`<tr class="click" onClick=${() => (location.hash = `#/invoice/${r.invoice_id}`)}>
-        <td class="mono">${dt(r.issue_date)}</td><td>${meta.branchMap[r.branch_no] ?? r.branch_no}</td>
+        <td class="mono">${dt(r.issue_date)}</td><td>${bname(meta, r.branch_no)}</td>
         <td class="num">${qty(r.quantity)} ${r.unit ?? ""}</td><td class="num"><b>${price(r.unit_price)}</b></td>
         <td class="num"><${Change} a=${r.unit_price} b=${hist[i + 1]?.unit_price} /></td><td class="num hide-sm">${eur(r.net_value)}</td></tr>`)}</tbody></table></div></div>
   </div>`;
@@ -513,6 +607,36 @@ function PushSettings({ email }) {
     <p class="small muted">Ενεργοποίησε σε κάθε συσκευή που θέλεις να ειδοποιείται (κινητό, υπολογιστής). Θα έρχεται ειδοποίηση για κάθε νέο τιμολόγιο και για αλλαγές τιμών.</p>
     <div class="row">${on ? html`<span class="pill good">Ενεργές σε αυτή τη συσκευή</span><button class="btn sm ghost" onClick=${test}>Δοκιμή</button><button class="btn sm ghost" onClick=${disable}>Απενεργοποίηση</button>`
       : html`<button class="btn" disabled=${busy} onClick=${enable}>🔔 Ενεργοποίηση ειδοποιήσεων</button>`}</div>`}
+  </div>`;
+}
+
+function RulesCard({ meta, refreshMeta }) {
+  const d = useLoad(() => q(sb.from("branch_rules").select("*").not("match_text", "is", null).order("id")), []);
+  const [f, setF] = useState({ match_text: "", branch_no: "" });
+  async function add(e) {
+    e.preventDefault();
+    if (!f.match_text.trim() || f.branch_no === "") return toast("Συμπλήρωσε λέξη και κατάστημα");
+    const { error } = await sb.from("branch_rules").insert({ match_text: f.match_text.trim(), branch_no: Number(f.branch_no) });
+    if (error) return toast(error.message);
+    const { data: n } = await sb.rpc("reassign_branches");
+    toast(`Ο κανόνας προστέθηκε · ενημερώθηκαν ${n ?? 0} τιμολόγια`);
+    setF({ match_text: "", branch_no: "" }); d.reload(); refreshMeta();
+  }
+  async function del(id) {
+    await sb.from("branch_rules").delete().eq("id", id);
+    const { data: n } = await sb.rpc("reassign_branches");
+    toast(`Διαγράφηκε · ενημερώθηκαν ${n ?? 0} τιμολόγια`); d.reload(); refreshMeta();
+  }
+  return html`<div class="card"><h2>Κανόνες με λέξη-κλειδί</h2>
+    <p class="small muted">Αν η διεύθυνση παραλήπτη ή παράδοσης ενός τιμολογίου περιέχει τη λέξη, πηγαίνει σε αυτό το κατάστημα (π.χ. «ΟΙΑ» → Permanent Oia). Έχουν προτεραιότητα από την προεπιλογή προμηθευτή. Τόνοι και πεζά/κεφαλαία δεν παίζουν ρόλο.</p>
+    ${(d.data ?? []).map((r) => html`<div class="row" style="margin-bottom:6px"><span class="pill">${r.match_text}</span> → <b>${bname(meta, r.branch_no)}</b>
+      <button class="btn sm ghost" style="margin-left:auto" onClick=${() => del(r.id)}>Διαγραφή</button></div>`)}
+    <form class="row" style="margin-top:10px" onSubmit=${add}>
+      <input class="input" style="flex:1 1 160px" placeholder="Λέξη, π.χ. ΟΙΑ" value=${f.match_text} onInput=${(e) => setF({ ...f, match_text: e.target.value })} />
+      <select class="input" style="flex:1 1 180px" value=${f.branch_no} onChange=${(e) => setF({ ...f, branch_no: e.target.value })}>
+        <option value="">Κατάστημα…</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
+      <button class="btn">Προσθήκη</button>
+    </form>
   </div>`;
 }
 
@@ -582,6 +706,7 @@ function Settings({ meta, refreshMeta, email }) {
         <input class="input" style="flex:1" value=${names[b.branch_no] ?? ""} onInput=${(e) => setNames({ ...names, [b.branch_no]: e.target.value })} /></div>`)}
       <button class="btn" onClick=${saveBranches}>Αποθήκευση ονομάτων</button>
     </div>
+    <${RulesCard} meta=${meta} refreshMeta=${refreshMeta} />
     <${PushSettings} email=${email} />
     <div class="card"><h2>Λογαριασμός</h2><p class="small muted">Συνδεδεμένος ως ${email}</p><button class="btn ghost" onClick=${() => sb.auth.signOut()}>Αποσύνδεση</button></div>
   </div>`;
@@ -636,7 +761,7 @@ function ResetPassword() {
 }
 
 const NAV = [
-  ["#/", "Αρχική", "⌂"], ["#/invoices", "Τιμολόγια", "🧾"], ["#/suppliers", "Προμηθευτές", "🏷"],
+  ["#/", "Αρχική", "⌂"], ["#/invoices", "Τιμολόγια", "🧾"], ["#/suppliers", "Προμηθευτές", "🏷"], ["#/assign", "Αντιστοίχιση", "🗂"],
   ["#/products", "Τιμές", "📈"], ["#/notifications", "Ειδοποιήσεις", "🔔"], ["#/settings", "Ρυθμίσεις", "⚙"],
 ];
 
@@ -690,12 +815,13 @@ function App() {
     case "product": page = html`<${ProductView} id=${Number(parts[1])} ...${props} />`; break;
     case "notifications": page = html`<${Notifications} ...${props} />`; break;
     case "settings": page = html`<${Settings} ...${props} />`; break;
+    case "assign": page = html`<${Assign} ...${props} />`; break;
     case "reset": page = html`<${ResetPassword} />`; break;
     default: page = html`<div class="empty">Η σελίδα δεν βρέθηκε.</div>`;
   }
   const active = (href) => href === "#/" ? parts.length === 0 : ("#/" + (parts[0] ?? "")).startsWith(href) && href !== "#/"
     || (href === "#/invoices" && parts[0] === "invoice") || (href === "#/suppliers" && parts[0] === "supplier") || (href === "#/products" && parts[0] === "product");
-  const badge = (href) => href === "#/notifications" && meta.unread > 0 ? html`<span class="badge">${meta.unread}</span>` : null;
+  const badge = (href) => href === "#/notifications" && meta.unread > 0 ? html`<span class="badge">${meta.unread}</span>` : href === "#/assign" && meta.unassigned > 0 ? html`<span class="badge">${meta.unassigned}</span>` : null;
 
   return html`<div class="shell">
     <aside class="side">
@@ -704,7 +830,7 @@ function App() {
       <div class="foot">${session.user.email}</div>
     </aside>
     <main class="main">${page}</main>
-    <nav class="bottom-nav">${NAV.filter(([h]) => h !== "#/settings" || true).map(([href, label, ic]) => html`<a href=${href} class=${active(href) ? "on" : ""}><span class="ic">${ic}</span>${label === "Ειδοποιήσεις" ? "Ειδοπ." : label === "Προμηθευτές" ? "Προμηθ." : label}${badge(href)}</a>`)}</nav>
+    <nav class="bottom-nav">${NAV.filter(([h]) => h !== "#/assign").map(([href, label, ic]) => html`<a href=${href} class=${active(href) ? "on" : ""}><span class="ic">${ic}</span>${label === "Ειδοποιήσεις" ? "Ειδοπ." : label === "Προμηθευτές" ? "Προμηθ." : label}${badge(href)}</a>`)}</nav>
   </div>`;
 }
 

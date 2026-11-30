@@ -103,7 +103,7 @@ export function parseRequestedDocs(xml: string): ParsedDocs {
         unit: d.measurementUnit !== undefined
           ? (txt(d.measurementUnit) === "7" ? txt(d.otherMeasurementUnitTitle) : MYDATA_UNITS[txt(d.measurementUnit) ?? ""] ?? null)
           : null,
-        unit_price: qty && net !== null && qty > 0 ? round(net / qty, 4) : null,
+        unit_price: qty && net !== null && qty > 0 && net !== 0 ? round(net / qty, 4) : null,
         net_value: net,
         vat_category: txt(d.vatCategory),
         vat_amount: num(d.vatAmount),
@@ -148,7 +148,36 @@ export function parseRequestedDocs(xml: string): ParsedDocs {
 
 export interface ParsedEInvoice {
   supplier_name: string | null;
+  supplier?: SupplierInfo;
   lines: ParsedLine[];
+}
+
+export interface SupplierInfo {
+  legal_name?: string | null;
+  trade_name?: string | null;
+  address?: string | null;
+  city?: string | null;
+  postal_code?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  website?: string | null;
+}
+
+function ublSupplier(party: any): SupplierInfo {
+  const a = party.PostalAddress ?? {};
+  const lines = [txt(a.StreetName), txt(a.BuildingNumber), txt(a.AdditionalStreetName),
+    ...([] as any[]).concat(a.AddressLine ?? []).map((l: any) => txt(l?.Line))].filter(Boolean);
+  const c = party.Contact ?? {};
+  return {
+    legal_name: txt(party.PartyLegalEntity?.RegistrationName),
+    trade_name: txt(party.PartyName?.Name),
+    address: lines.length ? [...new Set(lines)].join(" ") : null,
+    city: txt(a.CityName),
+    postal_code: txt(a.PostalZone),
+    phone: txt(c.Telephone),
+    email: txt(c.ElectronicMail),
+    website: txt(party.WebsiteURI),
+  };
 }
 
 /** Αναγνωρίζει UBL (Invoice/CreditNote), CII ή myDATA XML και επιστρέφει γραμμές με είδη. */
@@ -175,13 +204,13 @@ export function parseEInvoice(xml: string): ParsedEInvoice | null {
         description: txt(item.Name) ?? txt(item.Description) ?? null,
         quantity: qty,
         unit: unitCode ? (UNECE_UNITS[unitCode] ?? unitCode) : null,
-        unit_price: price !== null ? round(price / base, 4) : (qty && net !== null ? round(net / qty, 4) : null),
+        unit_price: price !== null && price > 0 ? round(price / base, 4) : (qty && qty > 0 && net !== null && net !== 0 ? round(net / qty, 4) : null),
         net_value: net,
         vat_category: txt(tax.Percent) ? `${txt(tax.Percent)}%` : null,
         vat_amount: null,
       };
     });
-    return { supplier_name, lines };
+    return { supplier_name, supplier: ublSupplier(party), lines };
   }
   const cii = doc.CrossIndustryInvoice;
   if (cii) {
@@ -205,7 +234,7 @@ export function parseEInvoice(xml: string): ParsedEInvoice | null {
         description: txt(prod.Name),
         quantity: qty,
         unit: unitCode ? (UNECE_UNITS[unitCode] ?? unitCode) : null,
-        unit_price: price !== null ? round(price / base, 4) : (qty && net !== null ? round(net / qty, 4) : null),
+        unit_price: price !== null && price > 0 ? round(price / base, 4) : (qty && qty > 0 && net !== null && net !== 0 ? round(net / qty, 4) : null),
         net_value: net,
         vat_category: pct ? `${pct}%` : null,
         vat_amount: null,
@@ -226,7 +255,7 @@ export function parseEInvoice(xml: string): ParsedEInvoice | null {
         description: txt(d.itemDescr),
         quantity: qty,
         unit: MYDATA_UNITS[txt(d.measurementUnit) ?? ""] ?? null,
-        unit_price: qty && net !== null && qty > 0 ? round(net / qty, 4) : null,
+        unit_price: qty && net !== null && qty > 0 && net !== 0 ? round(net / qty, 4) : null,
         net_value: net,
         vat_category: txt(d.vatCategory),
         vat_amount: num(d.vatAmount),
