@@ -60,6 +60,17 @@ function useLoad(fn, deps) {
 }
 
 async function q(p) { const { data, error } = await p; if (error) throw error; return data; }
+/** Φέρνει όλες τις γραμμές (ο server δίνει έως 1000 ανά αίτημα). build() πρέπει να φτιάχνει νέο query κάθε φορά. */
+async function fetchAll(build, page = 1000) {
+  const out = [];
+  for (let from = 0; ; from += page) {
+    const rows = await q(build().range(from, from + page - 1));
+    out.push(...rows);
+    if (rows.length < page) break;
+  }
+  return out;
+}
+const INV_COLS = "id,mark,supplier_vat,branch_no,branch_source,series,aa,issue_date,inv_type,total_net,total_vat,total_gross,cancelled,seen,items_status";
 
 async function callSync(action = "sync", extra = {}) {
   const { data: { session } } = await sb.auth.getSession();
@@ -137,8 +148,10 @@ function PriceChart({ points, branchMap }) {
   </div>`;
 }
 
-function InvoiceTable({ rows, meta, showSupplier = true }) {
-  if (!rows.length) return html`<div class="empty">Δεν βρέθηκαν τιμολόγια.</div>`;
+function InvoiceTable({ rows: all, meta, showSupplier = true }) {
+  const [shown, setShown] = useState(200);
+  if (!all.length) return html`<div class="empty">Δεν βρέθηκαν τιμολόγια.</div>`;
+  const rows = all.slice(0, shown);
   return html`<div class="scroll-x"><table class="tbl">
     <thead><tr><th>Ημ/νία</th>${showSupplier && html`<th>Προμηθευτής</th>`}<th class="hide-sm">Κατάστημα</th><th class="hide-sm">Παραστατικό</th><th class="num">Σύνολο</th><th></th></tr></thead>
     <tbody>${rows.map((r) => html`<tr class="click" onClick=${() => (location.hash = `#/invoice/${r.id}`)}>
@@ -148,7 +161,9 @@ function InvoiceTable({ rows, meta, showSupplier = true }) {
       <td class="hide-sm small">${r.series ?? ""} ${r.aa ?? ""} <span class="muted">· ${typeLabel(r.inv_type)}</span></td>
       <td class="num"><b>${eur(r.total_gross)}</b></td>
       <td class="right"><${Status} inv=${r} /></td>
-    </tr>`)}</tbody></table></div>`;
+    </tr>`)}</tbody></table>
+    ${all.length > shown && html`<div class="row" style="justify-content:center;margin-top:12px"><span class="small muted">Εμφανίζονται ${shown} από ${all.length}</span>
+      <button class="btn sm ghost" onClick=${() => setShown(shown + 500)}>Δείξε περισσότερα</button><button class="btn sm ghost" onClick=${() => setShown(all.length)}>Όλα</button></div>`}</div>`;
 }
 
 /* ---------- pages ---------- */
@@ -157,8 +172,8 @@ function Dashboard({ meta, refreshMeta }) {
   const d = useLoad(async () => {
     const ms = monthStart();
     const [month, latest, state, notifs, creds] = await Promise.all([
-      q(sb.from("invoices").select("branch_no,total_gross,inv_type").eq("cancelled", false).gte("issue_date", ms)),
-      q(sb.from("invoices").select("*").order("issue_date", { ascending: false }).order("id", { ascending: false }).limit(8)),
+      fetchAll(() => sb.from("invoices").select("branch_no,total_gross,inv_type").eq("cancelled", false).gte("issue_date", ms).order("id")),
+      q(sb.from("invoices").select(INV_COLS).order("issue_date", { ascending: false }).order("id", { ascending: false }).limit(8)),
       q(sb.from("sync_state").select("*").single()),
       q(sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(6)),
       q(sb.rpc("mydata_credentials_status")),
@@ -218,12 +233,14 @@ function Dashboard({ meta, refreshMeta }) {
 function Invoices({ meta, params }) {
   const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "" });
   const d = useLoad(async () => {
-    let qq = sb.from("invoices").select("*").order("issue_date", { ascending: false }).order("id", { ascending: false }).limit(500);
-    if (f.branch === "none") qq = qq.is("branch_no", null); else if (f.branch !== "") qq = qq.eq("branch_no", Number(f.branch));
-    if (f.supplier) qq = qq.eq("supplier_vat", f.supplier);
-    if (f.from) qq = qq.gte("issue_date", f.from);
-    if (f.to) qq = qq.lte("issue_date", f.to);
-    return q(qq);
+    return fetchAll(() => {
+      let qq = sb.from("invoices").select(INV_COLS).order("issue_date", { ascending: false }).order("id", { ascending: false });
+      if (f.branch === "none") qq = qq.is("branch_no", null); else if (f.branch !== "") qq = qq.eq("branch_no", Number(f.branch));
+      if (f.supplier) qq = qq.eq("supplier_vat", f.supplier);
+      if (f.from) qq = qq.gte("issue_date", f.from);
+      if (f.to) qq = qq.lte("issue_date", f.to);
+      return qq;
+    });
   }, [f.branch, f.supplier, f.from, f.to]);
   const rows = useMemo(() => {
     const t = f.text.trim().toLowerCase();
@@ -410,8 +427,8 @@ function SupplierView({ vat, meta, refreshMeta }) {
   const d = useLoad(async () => {
     const [s, invs, prods] = await Promise.all([
       q(sb.from("suppliers").select("*").eq("vat", vat).single()),
-      q(sb.from("invoices").select("*").eq("supplier_vat", vat).order("issue_date", { ascending: false }).limit(500)),
-      q(sb.from("product_stats").select("*").eq("supplier_vat", vat).order("product_name")),
+      fetchAll(() => sb.from("invoices").select(INV_COLS).eq("supplier_vat", vat).order("issue_date", { ascending: false }).order("id", { ascending: false })),
+      fetchAll(() => sb.from("product_stats").select("*").eq("supplier_vat", vat).order("product_name").order("product_id")),
     ]);
     return { s, invs, prods };
   }, [vat]);
@@ -477,8 +494,10 @@ function SupplierView({ vat, meta, refreshMeta }) {
   </div>`;
 }
 
-function ProductTable({ rows, showSupplier = true }) {
-  if (!rows.length) return html`<div class="empty">Δεν υπάρχουν είδη ακόμη. Τα είδη έρχονται από τα ηλεκτρονικά τιμολόγια παρόχων.</div>`;
+function ProductTable({ rows: all, showSupplier = true }) {
+  const [shown, setShown] = useState(200);
+  const rows = all.slice(0, shown);
+  if (!all.length) return html`<div class="empty">Δεν υπάρχουν είδη ακόμη. Τα είδη έρχονται από τα ηλεκτρονικά τιμολόγια παρόχων.</div>`;
   return html`<div class="scroll-x"><table class="tbl">
     <thead><tr><th>Είδος</th>${showSupplier && html`<th class="hide-sm">Προμηθευτής</th>`}<th class="num">Τελ. τιμή</th><th class="num">Μεταβολή</th><th class="num hide-sm">Από αρχή</th><th class="num hide-sm">Ελάχ. / Μέγ.</th><th class="hide-sm">Τελ. αγορά</th></tr></thead>
     <tbody>${rows.map((p) => html`<tr class="click" onClick=${() => (location.hash = `#/product/${p.product_id}`)}>
@@ -488,13 +507,15 @@ function ProductTable({ rows, showSupplier = true }) {
       <td class="num"><${Change} a=${p.last_price} b=${p.prev_price} /></td>
       <td class="num hide-sm"><${Change} a=${p.last_price} b=${p.first_price} /></td>
       <td class="num hide-sm small">${price(p.min_price)} / ${price(p.max_price)}</td>
-      <td class="hide-sm">${dt(p.last_date)}</td></tr>`)}</tbody></table></div>`;
+      <td class="hide-sm">${dt(p.last_date)}</td></tr>`)}</tbody></table>
+    ${all.length > shown && html`<div class="row" style="justify-content:center;margin-top:12px"><span class="small muted">Εμφανίζονται ${shown} από ${all.length}</span>
+      <button class="btn sm ghost" onClick=${() => setShown(shown + 500)}>Δείξε περισσότερα</button><button class="btn sm ghost" onClick=${() => setShown(all.length)}>Όλα</button></div>`}</div>`;
 }
 
 function Products({ meta }) {
   const [t, setT] = useState("");
   const [sort, setSort] = useState("change");
-  const d = useLoad(() => q(sb.from("product_stats").select("*")), []);
+  const d = useLoad(() => fetchAll(() => sb.from("product_stats").select("*").order("product_id")), []);
   const rows = useMemo(() => {
     let r = (d.data ?? []).filter((p) => `${p.product_name ?? ""} ${p.code ?? ""} ${p.supplier_name ?? ""}`.toLowerCase().includes(t.toLowerCase()));
     const ch = (p) => pct(p.last_price, p.prev_price) ?? -Infinity;
