@@ -604,6 +604,7 @@ const SUP_FIELDS = [["name", "Επωνυμία (εμφάνιση)"], ["phone", "
 
 function SupplierView({ vat, meta, refreshMeta }) {
   const [tab, setTab] = useState("invoices");
+  const [editBal, setEditBal] = useState(false);
   const [edit, setEdit] = useState(null);
   const d = useLoad(async () => {
     const [s, invs, prods, pays] = await Promise.all([
@@ -664,7 +665,7 @@ function SupplierView({ vat, meta, refreshMeta }) {
       <div class="card stat"><div class="lbl">Αγορές ${year}</div><div class="val">${eur(totalYear, 0)}</div></div>
       <div class="card stat"><div class="lbl">Σύνολο</div><div class="val">${eur(total, 0)}</div></div>
       <div class=${"card stat click " + (balance > 0.005 ? "owe" : "ok")} onClick=${() => setTab("payments")} title="Δες πληρωμές">
-        <div class="lbl">Υπόλοιπο</div><div class="val">${eur(balance)}</div>
+        <div class="lbl" style="display:flex;justify-content:space-between">Υπόλοιπο <button class="btn sm ghost" title="Διόρθωση υπολοίπου" onClick=${(e) => { e.stopPropagation(); setEditBal(true); setTab("payments"); }}>✎</button></div><div class="val">${eur(balance)}</div>
         <div class="small muted">${paid ? `πληρώθηκαν ${eur(paid, 0)}` : "καμία πληρωμή"}</div></div>
       <div class="card stat"><div class="lbl">Είδη</div><div class="val">${prods.length}</div></div>
     </div>`}
@@ -677,9 +678,9 @@ function SupplierView({ vat, meta, refreshMeta }) {
     <div class="tabs">
       <button class=${tab === "invoices" ? "on" : ""} onClick=${() => setTab("invoices")}>Τιμολόγια</button>
       ${meta.prices && html`<button class=${tab === "products" ? "on" : ""} onClick=${() => setTab("products")}>Είδη & τιμές</button>`}
-      ${meta.prices && html`<button class=${tab === "payments" ? "on" : ""} onClick=${() => setTab("payments")}>Πληρωμές${pays.length ? ` (${pays.length})` : ""}</button>`}
+      ${meta.prices && html`<button class=${tab === "payments" ? "on" : ""} onClick=${() => { setEditBal(false); setTab("payments"); }}>Πληρωμές${pays.length ? ` (${pays.length})` : ""}</button>`}
     </div>
-    ${tab === "payments" && meta.prices ? html`<${SupplierPayments} s=${s} invs=${live} pays=${pays} total=${total} paid=${paid} opening=${opening} balance=${balance} reload=${d.reload} />`
+    ${tab === "payments" && meta.prices ? html`<${SupplierPayments} key=${String(editBal)} editBal=${editBal} s=${s} invs=${live} pays=${pays} total=${total} paid=${paid} opening=${opening} balance=${balance} reload=${d.reload} />`
       : html`<div class="card">${tab === "invoices" ? html`<${InvoiceTable} rows=${invs} meta=${meta} showSupplier=${false} />` : html`<${ProductTable} rows=${prods} showSupplier=${false} />`}</div>`}
   </div>`;
 }
@@ -688,7 +689,45 @@ const PAY_METHODS = { bank: "Κατάθεση σε τράπεζα", cash: "Με�
 const BANKS = ["Πειραιώς", "Εθνική", "Eurobank", "Alpha Bank", "Optima", "Attica Bank", "Παγκρήτια", "Συνεταιριστική Χανίων", "Viva", "Revolut"];
 const todayISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
-function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload }) {
+async function uploadPaymentDoc(vat, file) {
+  const f = await compressImage(file);
+  const ext = (f.name?.split(".").pop() || (f.type === "application/pdf" ? "pdf" : "jpg")).toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+  const path = `${vat}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await sb.storage.from("payment-docs").upload(path, f, { contentType: f.type || undefined });
+  if (error) throw error;
+  return { doc_path: path, doc_name: file.name || `αποδεικτικό.${ext}` };
+}
+async function openPaymentDoc(p) {
+  const w = window.open("", "_blank");
+  const { data, error } = await sb.storage.from("payment-docs").createSignedUrl(p.doc_path, 600);
+  if (error || !data?.signedUrl) { w?.close(); return toast("Σφάλμα: " + (error?.message ?? "δεν βρέθηκε")); }
+  if (w) w.location = data.signedUrl; else location.href = data.signedUrl;
+}
+
+function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload, editBal: editBal0 = false }) {
+  const [editBal, setEditBal] = useState(editBal0);
+  const [bal, setBal] = useState(String(Math.round(balance * 100) / 100).replace(".", ","));
+  const [file, setFile] = useState(null);
+  const [fileKey, setFileKey] = useState(0);
+  async function saveBalance() {
+    const neg = bal.trim().startsWith("-");
+    const v = parseAmount(bal.trim().replace(/^-/, ""));
+    if (v == null) return toast("Μη έγκυρο ποσό");
+    const target = neg ? -v : v;
+    // το υπόλοιπο ρυθμίζεται μέσω του υπολοίπου έναρξης: έναρξη = στόχος − τιμολόγια + πληρωμές
+    const { error } = await sb.rpc("set_opening_balance", { p_vat: s.vat, p_amount: Math.round((target - total + paid) * 100) / 100 });
+    if (error) return toast("Σφάλμα: " + error.message);
+    toast(`Υπόλοιπο: ${eur(target)}`); setEditBal(false); reload();
+  }
+  async function attach(p, fl) {
+    if (!fl) return;
+    try {
+      const doc = await uploadPaymentDoc(s.vat, fl);
+      const { error } = await sb.from("supplier_payments").update(doc).eq("id", p.id);
+      if (error) throw error;
+      toast("Το αποδεικτικό αποθηκεύτηκε"); reload();
+    } catch (e) { toast("Σφάλμα: " + e.message); }
+  }
   const empty = () => ({ pay_date: todayISO(), amount: "", method: "bank", bank: "", reference: "", note: "" });
   const [f, setF] = useState(empty);
   const [busy, setBusy] = useState(false);
@@ -699,16 +738,19 @@ function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload
     const amount = parseAmount(f.amount);
     if (!amount) return toast("Γράψε ποσό");
     setBusy(true);
+    let doc = {};
+    try { if (file) doc = await uploadPaymentDoc(s.vat, file); } catch (er) { setBusy(false); return toast("Σφάλμα αρχείου: " + er.message); }
     const { error } = await sb.from("supplier_payments").insert({ supplier_vat: s.vat, pay_date: f.pay_date || todayISO(), amount, method: f.method,
-      bank: f.method === "bank" || f.method === "cheque" ? f.bank.trim() || null : null, reference: f.reference.trim() || null, note: f.note.trim() || null });
+      bank: f.method === "bank" || f.method === "cheque" ? f.bank.trim() || null : null, reference: f.reference.trim() || null, note: f.note.trim() || null, ...doc });
     setBusy(false);
     if (error) return toast("Σφάλμα: " + error.message);
-    toast(`Καταχωρήθηκε πληρωμή ${eur(amount)}`); setF(empty()); reload();
+    toast(`Καταχωρήθηκε πληρωμή ${eur(amount)}`); setF(empty()); setFile(null); setFileKey(fileKey + 1); reload();
   }
   async function del(p) {
     if (!confirm(`Διαγραφή πληρωμής ${eur(p.amount)} της ${dt(p.pay_date)};`)) return;
     const { error } = await sb.from("supplier_payments").delete().eq("id", p.id);
     if (error) return toast("Σφάλμα: " + error.message);
+    if (p.doc_path) await sb.storage.from("payment-docs").remove([p.doc_path]);
     reload();
   }
   async function saveOpening() {
@@ -738,6 +780,7 @@ function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload
         ${(f.method === "bank" || f.method === "cheque") && html`<div class="field"><label class="f">Τράπεζα</label><input class="input" list="banks" value=${f.bank} onInput=${set("bank")} placeholder="π.χ. Πειραιώς" /><datalist id="banks">${BANKS.map((b) => html`<option value=${b} />`)}</datalist></div>`}
         <div class="field"><label class="f">${f.method === "cheque" ? "Αριθμός επιταγής" : "Αριθμός συναλλαγής"}</label><input class="input" value=${f.reference} onInput=${set("reference")} placeholder="π.χ. 2026120112345" /></div>
         <div class="field"><label class="f">Σημείωση</label><input class="input" value=${f.note} onInput=${set("note")} placeholder="προαιρετικό" /></div>
+        <div class="field"><label class="f">Αποδεικτικό (PDF ή φωτογραφία)</label><input key=${fileKey} class="input" type="file" accept="application/pdf,image/*" onChange=${(e) => setFile(e.target.files?.[0] ?? null)} /></div>
         <div class="field"><button class="btn" disabled=${busy}>${busy ? "Αποθήκευση…" : "+ Καταχώρηση πληρωμής"}</button></div>
       </form>
     </div>
@@ -745,7 +788,13 @@ function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload
       <div class="card stat"><div class="lbl">Υπόλοιπο έναρξης</div><div class="val">${eur(opening)}</div><div class="small muted">01/01/2026</div></div>
       <div class="card stat"><div class="lbl">+ Τιμολόγια</div><div class="val">${eur(total)}</div><div class="small muted">μείον πιστωτικά</div></div>
       <div class="card stat"><div class="lbl">− Πληρωμές</div><div class="val">${eur(paid)}</div><div class="small muted">${pays.length} πληρωμές</div></div>
-      <div class=${"card stat " + (balance > 0.005 ? "owe" : "ok")}><div class="lbl">= Υπόλοιπο</div><div class="val">${eur(balance)}</div><div class="small muted">${balance > 0.005 ? "χρωστάτε" : balance < -0.005 ? "σας χρωστάει (πίστωση)" : "εξοφλημένος"}</div></div>
+      <div class=${"card stat " + (balance > 0.005 ? "owe" : "ok")}>
+        <div class="lbl" style="display:flex;justify-content:space-between">= Υπόλοιπο ${!editBal && html`<button class="btn sm ghost" title="Διόρθωση υπολοίπου" onClick=${() => { setBal(String(Math.round(balance * 100) / 100).replace(".", ",")); setEditBal(true); }}>✎</button>`}</div>
+        ${editBal ? html`<div class="row" style="gap:6px;margin-top:6px"><input class="input" inputmode="decimal" style="max-width:140px" value=${bal} onInput=${(e) => setBal(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && saveBalance()} autofocus />
+            <button class="btn sm" onClick=${saveBalance}>OK</button><button class="btn sm ghost" onClick=${() => setEditBal(false)}>Άκυρο</button></div>
+            <div class="small muted" style="margin-top:4px">Γράψε πόσα χρωστάς σήμερα (π.χ. από την καρτέλα του προμηθευτή)</div>`
+          : html`<div class="val">${eur(balance)}</div><div class="small muted">${balance > 0.005 ? "χρωστάτε" : balance < -0.005 ? "σας χρωστάει (πίστωση)" : "εξοφλημένος"}</div>`}
+      </div>
     </div>
     <div class="card">
       <h2>Καρτέλα προμηθευτή</h2>
@@ -756,7 +805,10 @@ function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload
           <td>${m.kind === "pay" ? html`<span class="pill good">Πληρωμή</span> ` : ""}<b>${m.text}</b>${m.sub ? html`<div class="small muted">${m.sub}</div>` : ""}</td>
           <td class="num">${m.amt > 0 ? eur(m.amt) : ""}</td><td class="num">${m.amt < 0 ? eur(-m.amt) : ""}</td>
           <td class="num"><b>${eur(m.bal)}</b></td>
-          <td>${m.kind === "pay" && html`<button class="btn sm ghost" title="Διαγραφή" onClick=${(e) => { e.stopPropagation(); del(m.p); }}>✕</button>`}</td></tr>`)}
+          <td style="white-space:nowrap">${m.kind === "pay" && html`
+            ${m.p.doc_path ? html`<button class="btn sm ghost" title=${m.p.doc_name ?? "Αποδεικτικό"} onClick=${(e) => { e.stopPropagation(); openPaymentDoc(m.p); }}>📄</button>`
+              : html`<label class="btn sm ghost" title="Πρόσθεσε αποδεικτικό (PDF)" onClick=${(e) => e.stopPropagation()}>📎<input type="file" accept="application/pdf,image/*" style="display:none" onChange=${(e) => attach(m.p, e.target.files?.[0])} /></label>`}
+            <button class="btn sm ghost" title="Διαγραφή" onClick=${(e) => { e.stopPropagation(); del(m.p); }}>✕</button>`}</td></tr>`)}
           <tr><td></td><td class="muted">Υπόλοιπο έναρξης 01/01/2026</td><td></td><td></td><td class="num">${eur(opening)}</td><td></td></tr></tbody>
       </table></div>
       ${moves.length > 60 && !showAll && html`<div class="row" style="justify-content:center;margin-top:10px"><button class="btn sm ghost" onClick=${() => setShowAll(true)}>Όλες οι κινήσεις (${moves.length})</button></div>`}`}
