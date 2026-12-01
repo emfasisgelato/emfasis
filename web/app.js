@@ -564,14 +564,29 @@ function Assign({ meta, refreshMeta }) {
 
 function Suppliers({ meta }) {
   const [t, setT] = useState("");
+  const [sort, setSortS] = useState(() => { try { return localStorage.getItem("supSort") || "last"; } catch { return "last"; } });
+  const setSort = (v) => { setSortS(v); try { localStorage.setItem("supSort", v); } catch {} };
   const d = useLoad(() => q(sb.from("supplier_stats").select("*").order("last_invoice", { ascending: false, nullsFirst: false })), []);
-  const rows = (d.data ?? []).filter((s) => `${s.name ?? ""} ${s.legal_name ?? ""} ${s.vat}`.toLowerCase().includes(t.toLowerCase()));
+  const SORTS = { last: "Πιο πρόσφατο τιμολόγιο", month: "Μεγαλύτερος μήνας", total: "Μεγαλύτερο σύνολο", invoices: "Περισσότερα τιμολόγια", name: "Αλφαβητικά", oldest: "Πιο παλιό τελευταίο τιμολόγιο" };
+  const cmp = {
+    last: (a, b) => String(b.last_invoice ?? "").localeCompare(String(a.last_invoice ?? "")),
+    oldest: (a, b) => String(a.last_invoice ?? "9999").localeCompare(String(b.last_invoice ?? "9999")),
+    month: (a, b) => Number(b.month_gross ?? 0) - Number(a.month_gross ?? 0),
+    total: (a, b) => Number(b.total_gross ?? 0) - Number(a.total_gross ?? 0),
+    invoices: (a, b) => Number(b.invoices ?? 0) - Number(a.invoices ?? 0),
+    name: (a, b) => supName(a).localeCompare(supName(b), "el"),
+  };
+  const sk = !meta.prices && (sort === "month" || sort === "total") ? "last" : sort;
+  const rows = (d.data ?? []).filter((s) => normText(`${s.name ?? ""} ${s.legal_name ?? ""} ${s.vat}`).includes(normText(t)))
+    .sort((a, b) => cmp[sk](a, b) || cmp.last(a, b));
+  const th = (k, label, cls = "") => html`<th class=${cls + " sortable" + (sk === k ? " on" : "")} onClick=${() => setSort(k === "last" && sk === "last" ? "oldest" : k)} style="cursor:pointer;user-select:none">${label}${sk === k ? " ▼" : k === "last" && sk === "oldest" ? " ▲" : ""}</th>`;
   return html`<div>
     <div class="head"><div><h1>Προμηθευτές</h1><p class="sub">${rows.length} προμηθευτές · δημιουργούνται αυτόματα από τα τιμολόγια</p></div>
       ${meta.unassigned > 0 && html`<a class="btn ghost" href="#/assign">Αντιστοίχιση καταστημάτων</a>`}</div>
-    <div class="filters"><input class="input" placeholder="Αναζήτηση ονόματος ή ΑΦΜ" value=${t} onInput=${(e) => setT(e.target.value)} /></div>
+    <div class="filters"><input class="input" placeholder="Αναζήτηση ονόματος ή ΑΦΜ" value=${t} onInput=${(e) => setT(e.target.value)} />
+      <select class="input" value=${sk} onChange=${(e) => setSort(e.target.value)}>${Object.entries(SORTS).filter(([k]) => meta.prices || (k !== "month" && k !== "total")).map(([k, l]) => html`<option value=${k}>Ταξινόμηση: ${l}</option>`)}</select></div>
     <div class="card">${!rows.length ? html`<div class="empty">${d.loading ? "Φόρτωση…" : "Δεν υπάρχουν προμηθευτές ακόμη."}</div>` : html`
-      <div class="scroll-x"><table class="tbl"><thead><tr><th>Προμηθευτής</th><th class="hide-sm">Κατάστημα</th><th class="num">Τιμολόγια</th>${meta.prices && html`<th class="num">Μήνας</th><th class="num hide-sm">Σύνολο</th>`}<th class="hide-sm">Τελευταίο</th></tr></thead>
+      <div class="scroll-x"><table class="tbl"><thead><tr>${th("name", "Προμηθευτής")}<th class="hide-sm">Κατάστημα</th>${th("invoices", "Τιμολόγια", "num")}${meta.prices && html`${th("month", "Μήνας", "num")}${th("total", "Σύνολο", "num hide-sm")}`}${th("last", "Τελευταίο", "hide-sm")}</tr></thead>
       <tbody>${rows.map((s) => html`<tr class="click" onClick=${() => (location.hash = `#/supplier/${s.vat}`)}>
         <td><b>${supName(s)}</b> ${s.unseen > 0 && html`<span class="badge">${s.unseen}</span>`}<div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
         <td class="hide-sm small">${s.default_branch_no !== null && s.default_branch_no !== undefined ? bname(meta, s.default_branch_no) : s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} χωρίς</span>` : "—"}</td>
