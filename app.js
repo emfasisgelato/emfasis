@@ -19,6 +19,23 @@ const pct = (a, b) => (a === null || b === null || a === undefined || b === unde
 const supName = (s, vat) => (s && s.name) || `ΑΦΜ ${vat ?? s?.vat ?? ""}`;
 const bname = (meta, b) => (b === null || b === undefined || b === "none") ? "Χωρίς κατάστημα" : (meta.branchMap[b] ?? `#${b}`);
 const SRC_LABEL = { mydata: "από myDATA", delivery: "από δελτίο αποστολής", rule: "από κανόνα", supplier: "από προεπιλογή προμηθευτή", manual: "χειροκίνητα", fallback: "κεντρικό κατάστημα", none: "χωρίς αντιστοίχιση" };
+// αριθμός παραστατικού: χωρίς κενά/παύλες/τόνους, ελληνικά και λατινικά ίδια γράμματα (Α=A, Β=B, …)
+const LOOKALIKE = { "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X" };
+const normNo = (x) => String(x ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase()
+  .replace(/[ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]/g, (c) => LOOKALIKE[c]).replace(/[^A-Z0-9Α-Ω]/g, "");
+const matchesNo = (r, q) => {
+  const n = normNo(q);
+  if (!n) return true;
+  const aa = normNo(r.aa), full = normNo(`${r.series ?? ""}${r.aa ?? ""}`);
+  if (/^\d+$/.test(n)) return aa === n || aa.endsWith(n) || String(r.mark ?? "").includes(n) || full.includes(n);
+  if (full.includes(n) || String(r.mark ?? "").includes(n)) return true;
+  // γράμματα σειράς + αριθμός, χωρίς μηδενικά μπροστά (π.χ. «ΤΔΑ 12345» → ΤΔΑ-ΘΗΡ 00012345)
+  const m = n.match(/^(.*?)(\d+)$/);
+  if (!m) return normNo(r.series).includes(n);
+  const z = (x) => x.replace(/^0+/, "");
+  return normNo(r.series).includes(m[1]) && z(aa.replace(/\D/g, "")).endsWith(z(m[2]));
+};
+const normText = (x) => String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 const monthStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10); };
 
 const INV_TYPES = {
@@ -234,7 +251,7 @@ function Dashboard({ meta, refreshMeta }) {
 }
 
 function Invoices({ meta, params }) {
-  const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "", doc: params.get("doc") ?? "" });
+  const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "", no: params.get("no") ?? "", doc: params.get("doc") ?? "" });
   const d = useLoad(async () => {
     return fetchAll(() => {
       let qq = sb.from("v_invoices").select(INV_COLS).order("issue_date", { ascending: false }).order("id", { ascending: false });
@@ -247,11 +264,11 @@ function Invoices({ meta, params }) {
     });
   }, [f.branch, f.supplier, f.from, f.to, f.doc]);
   const rows = useMemo(() => {
-    const t = f.text.trim().toLowerCase();
+    const t = normText(f.text);
     if (!d.data) return [];
-    if (!t) return d.data;
-    return d.data.filter((r) => `${r.series ?? ""} ${r.aa ?? ""} ${r.mark} ${supName(meta.supMap[r.supplier_vat], r.supplier_vat)}`.toLowerCase().includes(t));
-  }, [d.data, f.text]);
+    return d.data.filter((r) => matchesNo(r, f.no) &&
+      (!t || normText(`${r.series ?? ""} ${r.aa ?? ""} ${r.mark} ${r.supplier_vat} ${r.supplier_name ?? ""} ${supName(meta.supMap[r.supplier_vat], r.supplier_vat)}`).includes(t)));
+  }, [d.data, f.text, f.no]);
   const sum = rows.filter((r) => !r.cancelled).reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const sups = Object.values(meta.supMap).sort((a, b) => supName(a).localeCompare(supName(b), "el"));
@@ -264,7 +281,8 @@ function Invoices({ meta, params }) {
       <select class="input" value=${f.supplier} onChange=${set("supplier")}><option value="">Όλοι οι προμηθευτές</option>${sups.map((s) => html`<option value=${s.vat}>${supName(s)}</option>`)}</select>
       <input class="input" type="date" value=${f.from} onChange=${set("from")} title="Από" />
       <input class="input" type="date" value=${f.to} onChange=${set("to")} title="Έως" />
-      <input class="input" placeholder="Αναζήτηση (αριθμός, ΜΑΡΚ, όνομα)" value=${f.text} onInput=${set("text")} />
+      <input class="input" inputmode="search" placeholder="Αριθμός τιμολογίου (π.χ. Α-1532 ή 1532) ή ΜΑΡΚ" value=${f.no} onInput=${set("no")} />
+      <input class="input" placeholder="Προμηθευτής ή ΑΦΜ" value=${f.text} onInput=${set("text")} />
     </div>
     <div class="card">${d.loading && !d.data ? html`<div class="muted">Φόρτωση…</div>` : html`<${InvoiceTable} rows=${rows} meta=${meta} />`}</div>
   </div>`;
@@ -415,6 +433,7 @@ function Capture({ meta }) {
   const [branch, setBranch] = useState(isEmp ? String(meta.access.branch_no) : "");
   const [busyId, setBusyId] = useState(null);
   const [days, setDays] = useState(30);
+  const [no, setNo] = useState("");
   const since = isoDate(new Date(Date.now() - days * 864e5));
   const d = useLoad(() => fetchAll(() => {
     let qq = sb.from("v_invoices").select("id,supplier_vat,supplier_name,branch_no,series,aa,issue_date,inv_type,has_doc,cancelled,download_url")
@@ -422,7 +441,7 @@ function Capture({ meta }) {
     if (branch !== "") qq = qq.eq("branch_no", Number(branch));
     return qq;
   }), [branch, days]);
-  const rows = d.data ?? [];
+  const rows = (d.data ?? []).filter((r) => matchesNo(r, no));
   const missing = rows.filter((r) => !r.has_doc).length;
   async function onFile(inv, file) {
     setBusyId(inv?.id ?? "new");
@@ -438,6 +457,7 @@ function Capture({ meta }) {
       <p class="sub">${isEmp ? bname(meta, meta.access.branch_no) + " · " : ""}${missing} τιμολόγια χωρίς εμπορική εικόνα τις τελευταίες ${days} ημέρες. Πάτα 📷 για φωτογραφία του χαρτιού ή ⬇ για λήψη της εμπορικής μορφής από τον πάροχο.</p></div></div>
     <div class="filters">
       ${!isEmp && html`<select class="input" value=${branch} onChange=${(e) => setBranch(e.target.value)}><option value="">Όλα τα καταστήματα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>`}
+      <input class="input" inputmode="search" placeholder="Αριθμός τιμολογίου" value=${no} onInput=${(e) => setNo(e.target.value)} />
       <select class="input" style="flex:0 1 180px" value=${days} onChange=${(e) => setDays(Number(e.target.value))}><option value="7">7 ημέρες</option><option value="30">30 ημέρες</option><option value="90">90 ημέρες</option><option value="365">1 έτος</option></select>
     </div>
     <div class="card">${d.loading && !d.data ? html`<div class="muted">Φόρτωση…</div>` : !rows.length ? html`<div class="empty">Δεν υπάρχουν τιμολόγια στο διάστημα.</div>` : html`
