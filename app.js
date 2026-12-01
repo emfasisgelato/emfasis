@@ -745,6 +745,52 @@ function ZBars({ points }) {
   </svg></div>`;
 }
 
+// Ταμειακές που στέλνουν Ζ με λάθος αριθμό εγκατάστασης (π.χ. #7121): αντιστοίχιση ταμειακής → καταστήματος
+function ZRegisters({ meta, onChange }) {
+  const d = useLoad(async () => {
+    const [regs, z] = await Promise.all([
+      q(sb.from("z_registers").select("*").order("label")),
+      fetchAll(() => sb.from("z_reports").select("register_id,total_gross,inv_type,issue_date").not("register_id", "is", null)),
+    ]);
+    const st = {};
+    for (const r of z) { const s = (st[r.register_id] ??= { gross: 0, n: 0, days: new Set() }); s.gross += (r.inv_type === "11.4" ? -1 : 1) * Number(r.total_gross ?? 0); s.n++; s.days.add(r.issue_date); }
+    return { regs, st };
+  }, []);
+  const [open, setOpen] = useState(false);
+  const regs = d.data?.regs ?? [];
+  if (!regs.length) return null;
+  const pending = regs.filter((r) => r.branch_no == null).length;
+  async function setB(r, v) {
+    const b = v === "" ? null : Number(v);
+    const { data, error } = await sb.rpc("set_z_register_branch", { p_id: r.id, p_branch: b });
+    if (error) return toast("Σφάλμα: " + error.message);
+    toast(b == null ? `${r.label}: χωρίς κατάστημα` : `${r.label} → ${bname(meta, b)} (${data} Ζ)`);
+    d.reload(); onChange?.();
+  }
+  const used = new Set(regs.map((r) => r.branch_no).filter((b) => b != null));
+  return html`<div class=${"card" + (pending ? " warnbox" : "")}>
+    <div class="row" style="justify-content:space-between;align-items:center;cursor:pointer" onClick=${() => setOpen(!open)}>
+      <h2 style="margin:0">Ταμειακές με λάθος αριθμό καταστήματος (#${regs[0].src_branch})</h2>
+      <span class="small ${pending ? "" : "muted"}">${pending ? `${pending} χωρίς κατάστημα` : "όλες αντιστοιχισμένες"} ${open ? "▴" : "▾"}</span>
+    </div>
+    ${(open || pending > 0) && html`
+    <p class="small muted">Αυτές οι ταμειακές στέλνουν τα Ζ τους στο myDATA με αριθμό εγκατάστασης ${regs[0].src_branch} αντί για το σωστό κατάστημα. Τις ξεχώρισα από τη συνεχόμενη αρίθμηση των Ζ. Διάλεξε σε ποιο κατάστημα ανήκει η καθεμία· ο πιο εύκολος έλεγχος είναι ο <b>τελευταίος αριθμός Ζ</b> που έβγαλε η ταμειακή. Τα επόμενα Ζ της ίδιας ταμειακής θα πηγαίνουν αυτόματα στο ίδιο κατάστημα.</p>
+    <div class="scroll-x"><table class="tbl">
+      <thead><tr><th>Ταμειακή</th><th class="num">Τελευταίο Ζ</th><th>Περίοδος</th><th class="num hide-sm">Ζ</th><th class="num">Τζίρος</th><th class="num hide-sm">Μ.Ο./ημέρα</th><th>Κατάστημα</th></tr></thead>
+      <tbody>${regs.map((r) => { const s = d.data.st[r.id] ?? { gross: 0, n: 0, days: new Set() }; return html`<tr>
+        <td><b>${r.label}</b></td>
+        <td class="num mono"><b>Ζ ${r.last_aa}</b><div class="small muted">${dt(r.last_date)}</div></td>
+        <td class="small">${dt(r.first_date)} – ${dt(r.last_date)}<div class="muted">από Ζ ${r.first_aa}</div></td>
+        <td class="num hide-sm">${s.n}</td><td class="num"><b>${eur(s.gross, 0)}</b></td>
+        <td class="num hide-sm">${s.days.size ? eur(s.gross / s.days.size, 0) : "—"}</td>
+        <td><select class="input" style="min-width:170px" value=${r.branch_no ?? ""} onChange=${(e) => setB(r, e.target.value)}>
+          <option value="">— διάλεξε κατάστημα —</option>
+          ${meta.branches.filter((b) => b.branch_no !== r.src_branch).map((b) => html`<option value=${b.branch_no}>${b.name}${used.has(b.branch_no) && b.branch_no !== r.branch_no ? " ✓" : ""}</option>`)}
+        </select></td></tr>`; })}</tbody>
+    </table></div>`}
+  </div>`;
+}
+
 function ZPage({ meta }) {
   const [preset, setPreset] = useState("year");
   const [custom, setCustom] = useState(zRange("year"));
@@ -827,6 +873,7 @@ function ZPage({ meta }) {
         <td class="num muted">${byBPrev[b] ? eur(byBPrev[b]) : "—"}</td><td class="num"><${Change} upIsGood=${true} a=${byB[b] ?? 0} b=${byBPrev[b]} /></td></tr>`)}
       <tr><td><b>Σύνολο</b></td><td class="num"><b>${eur(total)}</b></td><td class="hide-sm"></td><td class="num hide-sm">${days}</td><td class="hide-sm"></td><td class="num muted">${totalPrev ? eur(totalPrev) : "—"}</td><td class="num"><${Change} upIsGood=${true} a=${total} b=${totalPrev} /></td></tr>
       </tbody></table></div>`}</div>
+    <${ZRegisters} meta=${meta} onChange=${d.reload} />
     ${keys.length > 0 && html`<div class="card"><h2>${monthly ? "Ανά μήνα και κατάστημα" : "Ανά ημέρα και κατάστημα"}</h2><div class="scroll-x"><table class="tbl">
       <thead><tr><th>${monthly ? "Μήνας" : "Ημέρα"}</th><th class="num">Σύνολο</th>${colStores.map((b) => html`<th class="num">${bname(meta, b)}</th>`)}</tr></thead>
       <tbody>${keys.map((k) => { const row = grid[k]; const t = Object.values(row).reduce((a, x) => a + x, 0); return html`<tr>
