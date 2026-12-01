@@ -564,34 +564,39 @@ function Assign({ meta, refreshMeta }) {
 
 function Suppliers({ meta }) {
   const [t, setT] = useState("");
-  const [sort, setSortS] = useState(() => { try { return localStorage.getItem("supSort") || "last"; } catch { return "last"; } });
-  const setSort = (v) => { setSortS(v); try { localStorage.setItem("supSort", v); } catch {} };
+  const [sort, setSortS] = useState(() => { try { return localStorage.getItem("supSort2") || "last:desc"; } catch { return "last:desc"; } });
+  const setSort = (v) => { setSortS(v); try { localStorage.setItem("supSort2", v); } catch {} };
   const d = useLoad(() => q(sb.from("supplier_stats").select("*").order("last_invoice", { ascending: false, nullsFirst: false })), []);
-  const SORTS = { last: "Πιο πρόσφατο τιμολόγιο", month: "Μεγαλύτερος μήνας", total: "Μεγαλύτερο σύνολο", invoices: "Περισσότερα τιμολόγια", name: "Αλφαβητικά", oldest: "Πιο παλιό τελευταίο τιμολόγιο" };
-  const cmp = {
-    last: (a, b) => String(b.last_invoice ?? "").localeCompare(String(a.last_invoice ?? "")),
-    oldest: (a, b) => String(a.last_invoice ?? "9999").localeCompare(String(b.last_invoice ?? "9999")),
-    month: (a, b) => Number(b.month_gross ?? 0) - Number(a.month_gross ?? 0),
-    total: (a, b) => Number(b.total_gross ?? 0) - Number(a.total_gross ?? 0),
-    invoices: (a, b) => Number(b.invoices ?? 0) - Number(a.invoices ?? 0),
-    name: (a, b) => supName(a).localeCompare(supName(b), "el"),
+  const PRICE_KEYS = ["month", "total", "balance"];
+  const COLS = { name: "Προμηθευτής", branch: "Κατάστημα", invoices: "Τιμολόγια", month: "Μήνας", total: "Σύνολο", balance: "Υπόλοιπο", last: "Τελευταίο τιμολόγιο" };
+  const val = {
+    name: (r) => supName(r), branch: (r) => (r.default_branch_no != null ? bname(meta, r.default_branch_no) : r.unassigned > 0 ? "~" : "~~"),
+    invoices: (r) => Number(r.invoices ?? 0), month: (r) => Number(r.month_gross ?? 0), total: (r) => Number(r.invoiced ?? r.total_gross ?? 0),
+    balance: (r) => Number(r.balance ?? 0), last: (r) => r.last_invoice ?? "",
   };
-  const sk = !meta.prices && (sort === "month" || sort === "total") ? "last" : sort;
+  let [sk, dir] = sort.split(":");
+  if (!val[sk] || (!meta.prices && PRICE_KEYS.includes(sk))) { sk = "last"; dir = "desc"; }
+  const textual = (k) => k === "name" || k === "branch";
+  const cmp = (a, b) => { const x = val[sk](a), y = val[sk](b); const c = typeof x === "string" ? x.localeCompare(y, "el") : x - y; return dir === "asc" ? c : -c; };
   const rows = (d.data ?? []).filter((s) => normText(`${s.name ?? ""} ${s.legal_name ?? ""} ${s.vat}`).includes(normText(t)))
-    .sort((a, b) => cmp[sk](a, b) || cmp.last(a, b));
-  const th = (k, label, cls = "") => html`<th class=${cls + " sortable" + (sk === k ? " on" : "")} onClick=${() => setSort(k === "last" && sk === "last" ? "oldest" : k)} style="cursor:pointer;user-select:none">${label}${sk === k ? " ▼" : k === "last" && sk === "oldest" ? " ▲" : ""}</th>`;
+    .sort((a, b) => cmp(a, b) || String(b.last_invoice ?? "").localeCompare(String(a.last_invoice ?? "")));
+  const click = (k) => setSort(sk === k ? `${k}:${dir === "asc" ? "desc" : "asc"}` : `${k}:${textual(k) ? "asc" : "desc"}`);
+  const th = (k, label, cls = "") => html`<th class=${cls + " sortable"} onClick=${() => click(k)} style="cursor:pointer;user-select:none;white-space:nowrap">${label}${sk === k ? (dir === "asc" ? " ▲" : " ▼") : ""}</th>`;
+  const dirLabel = (k, dd) => textual(k) ? (dd === "asc" ? "Α→Ω" : "Ω→Α") : k === "last" ? (dd === "desc" ? "πιο νέο πρώτα" : "πιο παλιό πρώτα") : (dd === "desc" ? "μεγαλύτερο πρώτα" : "μικρότερο πρώτα");
+  const opts = Object.keys(COLS).filter((k) => meta.prices || !PRICE_KEYS.includes(k)).flatMap((k) => ["desc", "asc"].map((dd) => [`${k}:${dd}`, `${COLS[k]} (${dirLabel(k, dd)})`]));
   return html`<div>
     <div class="head"><div><h1>Προμηθευτές</h1><p class="sub">${rows.length} προμηθευτές · δημιουργούνται αυτόματα από τα τιμολόγια</p></div>
       ${meta.unassigned > 0 && html`<a class="btn ghost" href="#/assign">Αντιστοίχιση καταστημάτων</a>`}</div>
     <div class="filters"><input class="input" placeholder="Αναζήτηση ονόματος ή ΑΦΜ" value=${t} onInput=${(e) => setT(e.target.value)} />
-      <select class="input" value=${sk} onChange=${(e) => setSort(e.target.value)}>${Object.entries(SORTS).filter(([k]) => meta.prices || (k !== "month" && k !== "total")).map(([k, l]) => html`<option value=${k}>Ταξινόμηση: ${l}</option>`)}</select></div>
+      <select class="input" value=${`${sk}:${dir}`} onChange=${(e) => setSort(e.target.value)}>${opts.map(([k, l]) => html`<option value=${k}>Ταξινόμηση: ${l}</option>`)}</select></div>
     <div class="card">${!rows.length ? html`<div class="empty">${d.loading ? "Φόρτωση…" : "Δεν υπάρχουν προμηθευτές ακόμη."}</div>` : html`
-      <div class="scroll-x"><table class="tbl"><thead><tr>${th("name", "Προμηθευτής")}<th class="hide-sm">Κατάστημα</th>${th("invoices", "Τιμολόγια", "num")}${meta.prices && html`${th("month", "Μήνας", "num")}${th("total", "Σύνολο", "num hide-sm")}`}${th("last", "Τελευταίο", "hide-sm")}</tr></thead>
+      <div class="scroll-x"><table class="tbl"><thead><tr>${th("name", "Προμηθευτής")}${th("branch", "Κατάστημα", "hide-sm")}${th("invoices", "Τιμολόγια", "num")}${meta.prices && html`${th("month", "Μήνας", "num")}${th("total", "Σύνολο", "num hide-sm")}${th("balance", "Υπόλοιπο", "num")}`}${th("last", "Τελευταίο", "hide-sm")}</tr></thead>
       <tbody>${rows.map((s) => html`<tr class="click" onClick=${() => (location.hash = `#/supplier/${s.vat}`)}>
         <td><b>${supName(s)}</b> ${s.unseen > 0 && html`<span class="badge">${s.unseen}</span>`}<div class="small muted">${s.vat}${s.city ? ` · ${s.city}` : ""}</div></td>
         <td class="hide-sm small">${s.default_branch_no !== null && s.default_branch_no !== undefined ? bname(meta, s.default_branch_no) : s.unassigned > 0 ? html`<span class="pill warn">${s.unassigned} χωρίς</span>` : "—"}</td>
         <td class="num">${s.invoices}</td>${meta.prices && html`<td class="num">${eur(s.month_gross ?? 0)}</td>
-        <td class="num hide-sm">${eur(s.total_gross ?? 0)}</td>`}<td class="hide-sm">${dt(s.last_invoice)}</td></tr>`)}</tbody></table></div>`}
+        <td class="num hide-sm">${eur(s.invoiced ?? s.total_gross ?? 0)}</td>
+        <td class="num"><b style=${Number(s.balance ?? 0) > 0.005 ? "color:#b4532a" : Number(s.balance ?? 0) < -0.005 ? "color:#2f7a4f" : ""}>${eur(s.balance ?? 0)}</b></td>`}<td class="hide-sm">${dt(s.last_invoice)}</td></tr>`)}</tbody></table></div>`}
     </div></div>`;
 }
 
@@ -601,20 +606,24 @@ function SupplierView({ vat, meta, refreshMeta }) {
   const [tab, setTab] = useState("invoices");
   const [edit, setEdit] = useState(null);
   const d = useLoad(async () => {
-    const [s, invs, prods] = await Promise.all([
+    const [s, invs, prods, pays] = await Promise.all([
       q(sb.from("suppliers").select("*").eq("vat", vat).single()),
       fetchAll(() => sb.from("v_invoices").select(INV_COLS).eq("supplier_vat", vat).order("issue_date", { ascending: false }).order("id", { ascending: false })),
       meta.prices ? fetchAll(() => sb.from("product_stats").select("*").eq("supplier_vat", vat).order("product_name").order("product_id")) : Promise.resolve([]),
+      meta.prices ? q(sb.from("supplier_payments").select("*").eq("supplier_vat", vat).order("pay_date", { ascending: false }).order("id", { ascending: false })) : Promise.resolve([]),
     ]);
-    return { s, invs, prods };
+    return { s, invs, prods, pays: pays ?? [] };
   }, [vat]);
   if (d.loading && !d.data) return html`<div class="muted">Φόρτωση…</div>`;
   if (d.error) return html`<div class="notice err">${d.error}</div>`;
-  const { s, invs, prods } = d.data;
+  const { s, invs, prods, pays } = d.data;
   const live = invs.filter((i) => !i.cancelled);
   const total = live.reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
   const year = new Date().getFullYear() + "";
   const totalYear = live.filter((r) => (r.issue_date ?? "").startsWith(year)).reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
+  const paid = pays.reduce((a, p) => a + Number(p.amount), 0);
+  const opening = Number(s.opening_balance ?? 0);
+  const balance = opening + total - paid;
   const perBranch = {};
   live.forEach((r) => { const k = r.branch_no ?? "none"; perBranch[k] = (perBranch[k] ?? 0) + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0); });
 
@@ -650,10 +659,13 @@ function SupplierView({ vat, meta, refreshMeta }) {
       <div class="row"><button class="btn">Αποθήκευση</button><button type="button" class="btn ghost" onClick=${() => setEdit(null)}>Άκυρο</button></div>
     </form>`}
     ${s.notes && !edit && html`<div class="notice">${s.notes}</div>`}
-    ${meta.prices && html`<div class="grid g4">
+    ${meta.prices && html`<div class="grid g5">
       <div class="card stat"><div class="lbl">Τιμολόγια</div><div class="val">${live.length}</div></div>
       <div class="card stat"><div class="lbl">Αγορές ${year}</div><div class="val">${eur(totalYear, 0)}</div></div>
       <div class="card stat"><div class="lbl">Σύνολο</div><div class="val">${eur(total, 0)}</div></div>
+      <div class=${"card stat click " + (balance > 0.005 ? "owe" : "ok")} onClick=${() => setTab("payments")} title="Δες πληρωμές">
+        <div class="lbl">Υπόλοιπο</div><div class="val">${eur(balance)}</div>
+        <div class="small muted">${paid ? `πληρώθηκαν ${eur(paid, 0)}` : "καμία πληρωμή"}</div></div>
       <div class="card stat"><div class="lbl">Είδη</div><div class="val">${prods.length}</div></div>
     </div>`}
     <div class="grid g2">
@@ -665,8 +677,95 @@ function SupplierView({ vat, meta, refreshMeta }) {
     <div class="tabs">
       <button class=${tab === "invoices" ? "on" : ""} onClick=${() => setTab("invoices")}>Τιμολόγια</button>
       ${meta.prices && html`<button class=${tab === "products" ? "on" : ""} onClick=${() => setTab("products")}>Είδη & τιμές</button>`}
+      ${meta.prices && html`<button class=${tab === "payments" ? "on" : ""} onClick=${() => setTab("payments")}>Πληρωμές${pays.length ? ` (${pays.length})` : ""}</button>`}
     </div>
-    <div class="card">${tab === "invoices" ? html`<${InvoiceTable} rows=${invs} meta=${meta} showSupplier=${false} />` : html`<${ProductTable} rows=${prods} showSupplier=${false} />`}</div>
+    ${tab === "payments" && meta.prices ? html`<${SupplierPayments} s=${s} invs=${live} pays=${pays} total=${total} paid=${paid} opening=${opening} balance=${balance} reload=${d.reload} />`
+      : html`<div class="card">${tab === "invoices" ? html`<${InvoiceTable} rows=${invs} meta=${meta} showSupplier=${false} />` : html`<${ProductTable} rows=${prods} showSupplier=${false} />`}</div>`}
+  </div>`;
+}
+
+const PAY_METHODS = { bank: "Κατάθεση σε τράπεζα", cash: "Μετρητά", card: "Κάρτα", cheque: "Επιταγή", offset: "Συμψηφισμός", other: "Άλλο" };
+const BANKS = ["Πειραιώς", "Εθνική", "Eurobank", "Alpha Bank", "Optima", "Attica Bank", "Παγκρήτια", "Συνεταιριστική Χανίων", "Viva", "Revolut"];
+const todayISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+function SupplierPayments({ s, invs, pays, total, paid, opening, balance, reload }) {
+  const empty = () => ({ pay_date: todayISO(), amount: "", method: "bank", bank: "", reference: "", note: "" });
+  const [f, setF] = useState(empty);
+  const [busy, setBusy] = useState(false);
+  const [ob, setOb] = useState(String(opening || ""));
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function add(e) {
+    e.preventDefault();
+    const amount = parseAmount(f.amount);
+    if (!amount) return toast("Γράψε ποσό");
+    setBusy(true);
+    const { error } = await sb.from("supplier_payments").insert({ supplier_vat: s.vat, pay_date: f.pay_date || todayISO(), amount, method: f.method,
+      bank: f.method === "bank" || f.method === "cheque" ? f.bank.trim() || null : null, reference: f.reference.trim() || null, note: f.note.trim() || null });
+    setBusy(false);
+    if (error) return toast("Σφάλμα: " + error.message);
+    toast(`Καταχωρήθηκε πληρωμή ${eur(amount)}`); setF(empty()); reload();
+  }
+  async function del(p) {
+    if (!confirm(`Διαγραφή πληρωμής ${eur(p.amount)} της ${dt(p.pay_date)};`)) return;
+    const { error } = await sb.from("supplier_payments").delete().eq("id", p.id);
+    if (error) return toast("Σφάλμα: " + error.message);
+    reload();
+  }
+  async function saveOpening() {
+    const v = ob.trim() === "" ? 0 : parseAmount(ob.replace(/^-/, "")) * (ob.trim().startsWith("-") ? -1 : 1);
+    if (v == null || Number.isNaN(v)) return toast("Μη έγκυρο ποσό");
+    const { error } = await sb.rpc("set_opening_balance", { p_vat: s.vat, p_amount: v });
+    if (error) return toast("Σφάλμα: " + error.message);
+    toast("Αποθηκεύτηκε"); reload();
+  }
+  // καρτέλα: τιμολόγια (+), πιστωτικά (−), πληρωμές (−), με προοδευτικό υπόλοιπο
+  const moves = [
+    ...invs.map((i) => ({ date: i.issue_date, kind: "inv", text: `${i.series ?? ""} ${i.aa ?? ""}`.trim() || `ΜΑΡΚ ${i.mark}`, sub: isCredit(i.inv_type) ? "Πιστωτικό" : "Τιμολόγιο", amt: (isCredit(i.inv_type) ? -1 : 1) * Number(i.total_gross ?? 0), href: `#/invoice/${i.id}` })),
+    ...pays.map((p) => ({ date: p.pay_date, kind: "pay", text: PAY_METHODS[p.method] ?? p.method, sub: [p.bank, p.reference && `αρ. ${p.reference}`, p.note].filter(Boolean).join(" · "), amt: -Number(p.amount), p })),
+  ].sort((a, b) => String(a.date).localeCompare(String(b.date)) || (a.kind === "inv" ? -1 : 1));
+  let run = opening;
+  moves.forEach((m) => { run += m.amt; m.bal = run; });
+  const [showAll, setShowAll] = useState(false);
+  const shownMoves = [...moves].reverse().slice(0, showAll ? undefined : 60);
+
+  return html`<div class="stack">
+    <div class="card">
+      <h2>Νέα πληρωμή</h2>
+      <form class="payform" onSubmit=${add}>
+        <div class="field"><label class="f">Ημερομηνία</label><input class="input" type="date" value=${f.pay_date} onInput=${set("pay_date")} /></div>
+        <div class="field"><label class="f">Ποσό €</label><input class="input" inputmode="decimal" placeholder="π.χ. 1.250,00" value=${f.amount} onInput=${set("amount")} required /></div>
+        <div class="field"><label class="f">Τρόπος</label><select class="input" value=${f.method} onChange=${set("method")}>${Object.entries(PAY_METHODS).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></div>
+        ${(f.method === "bank" || f.method === "cheque") && html`<div class="field"><label class="f">Τράπεζα</label><input class="input" list="banks" value=${f.bank} onInput=${set("bank")} placeholder="π.χ. Πειραιώς" /><datalist id="banks">${BANKS.map((b) => html`<option value=${b} />`)}</datalist></div>`}
+        <div class="field"><label class="f">${f.method === "cheque" ? "Αριθμός επιταγής" : "Αριθμός συναλλαγής"}</label><input class="input" value=${f.reference} onInput=${set("reference")} placeholder="π.χ. 2026120112345" /></div>
+        <div class="field"><label class="f">Σημείωση</label><input class="input" value=${f.note} onInput=${set("note")} placeholder="προαιρετικό" /></div>
+        <div class="field"><button class="btn" disabled=${busy}>${busy ? "Αποθήκευση…" : "+ Καταχώρηση πληρωμής"}</button></div>
+      </form>
+    </div>
+    <div class="grid g4">
+      <div class="card stat"><div class="lbl">Υπόλοιπο έναρξης</div><div class="val">${eur(opening)}</div><div class="small muted">01/01/2026</div></div>
+      <div class="card stat"><div class="lbl">+ Τιμολόγια</div><div class="val">${eur(total)}</div><div class="small muted">μείον πιστωτικά</div></div>
+      <div class="card stat"><div class="lbl">− Πληρωμές</div><div class="val">${eur(paid)}</div><div class="small muted">${pays.length} πληρωμές</div></div>
+      <div class=${"card stat " + (balance > 0.005 ? "owe" : "ok")}><div class="lbl">= Υπόλοιπο</div><div class="val">${eur(balance)}</div><div class="small muted">${balance > 0.005 ? "χρωστάτε" : balance < -0.005 ? "σας χρωστάει (πίστωση)" : "εξοφλημένος"}</div></div>
+    </div>
+    <div class="card">
+      <h2>Καρτέλα προμηθευτή</h2>
+      ${!moves.length ? html`<div class="empty">Δεν υπάρχουν κινήσεις.</div>` : html`<div class="scroll-x"><table class="tbl">
+        <thead><tr><th>Ημ/νία</th><th>Κίνηση</th><th class="num">Χρέωση</th><th class="num">Πίστωση</th><th class="num">Υπόλοιπο</th><th></th></tr></thead>
+        <tbody>${shownMoves.map((m) => html`<tr class=${m.href ? "click" : ""} onClick=${() => m.href && (location.hash = m.href)}>
+          <td>${dt(m.date)}</td>
+          <td>${m.kind === "pay" ? html`<span class="pill good">Πληρωμή</span> ` : ""}<b>${m.text}</b>${m.sub ? html`<div class="small muted">${m.sub}</div>` : ""}</td>
+          <td class="num">${m.amt > 0 ? eur(m.amt) : ""}</td><td class="num">${m.amt < 0 ? eur(-m.amt) : ""}</td>
+          <td class="num"><b>${eur(m.bal)}</b></td>
+          <td>${m.kind === "pay" && html`<button class="btn sm ghost" title="Διαγραφή" onClick=${(e) => { e.stopPropagation(); del(m.p); }}>✕</button>`}</td></tr>`)}
+          <tr><td></td><td class="muted">Υπόλοιπο έναρξης 01/01/2026</td><td></td><td></td><td class="num">${eur(opening)}</td><td></td></tr></tbody>
+      </table></div>
+      ${moves.length > 60 && !showAll && html`<div class="row" style="justify-content:center;margin-top:10px"><button class="btn sm ghost" onClick=${() => setShowAll(true)}>Όλες οι κινήσεις (${moves.length})</button></div>`}`}
+    </div>
+    <details class="card"><summary><b>Υπόλοιπο έναρξης</b> <span class="small muted">· ό,τι χρωστούσατε στις 01/01/2026, πριν από τα τιμολόγια της εφαρμογής</span></summary>
+      <div class="row" style="margin-top:10px"><input class="input" inputmode="decimal" style="max-width:200px" value=${ob} onInput=${(e) => setOb(e.target.value)} placeholder="0,00" />
+        <button class="btn" onClick=${saveOpening}>Αποθήκευση</button></div>
+      <p class="small muted">Αν ο προμηθευτής σας χρωστάει (π.χ. προκαταβολή), γράψε αρνητικό ποσό, π.χ. -500.</p>
+    </details>
   </div>`;
 }
 
