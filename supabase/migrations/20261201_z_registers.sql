@@ -1,0 +1,3 @@
+-- Ταμειακές που στέλνουν Ζ με λάθος αριθμό εγκατάστασης (#7121) → αντιστοίχιση σε κατάστημα
+-- (εφαρμόστηκε μέσω Supabase MCP· βλ. z_registers, z_reports.register_id/assigned_branch,
+--  trigger z_assign_register, rpc set_z_register_branch, view z_daily με coalesce(assigned_branch, branch_no))
