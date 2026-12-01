@@ -35,6 +35,15 @@ const matchesNo = (r, q) => {
   const z = (x) => x.replace(/^0+/, "");
   return normNo(r.series).includes(m[1]) && z(aa.replace(/\D/g, "")).endsWith(z(m[2]));
 };
+// «1.234,56» / «1234.56» / «124,3» → αριθμός
+const parseAmount = (x) => {
+  let t = String(x ?? "").replace(/[€\s]/g, "");
+  if (!t) return null;
+  if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, "");
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
 const normText = (x) => String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 const monthStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10); };
 
@@ -251,7 +260,7 @@ function Dashboard({ meta, refreshMeta }) {
 }
 
 function Invoices({ meta, params }) {
-  const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "", no: params.get("no") ?? "", doc: params.get("doc") ?? "" });
+  const [f, setF] = useState({ branch: params.get("branch") ?? "", supplier: params.get("supplier") ?? "", from: "", to: "", text: "", no: params.get("no") ?? "", amt: "", doc: params.get("doc") ?? "" });
   const d = useLoad(async () => {
     return fetchAll(() => {
       let qq = sb.from("v_invoices").select(INV_COLS).order("issue_date", { ascending: false }).order("id", { ascending: false });
@@ -269,12 +278,19 @@ function Invoices({ meta, params }) {
     return d.data.filter((r) => matchesNo(r, f.no) &&
       (!t || normText(`${r.series ?? ""} ${r.aa ?? ""} ${r.mark} ${r.supplier_vat} ${r.supplier_name ?? ""} ${supName(meta.supMap[r.supplier_vat], r.supplier_vat)}`).includes(t)));
   }, [d.data, f.text, f.no]);
+  // αναζήτηση με ποσό: τα πιο κοντινά (σύνολο ή καθαρή αξία) πρώτα
+  const amt = parseAmount(f.amt);
+  const shown = useMemo(() => {
+    if (amt == null) return rows;
+    const dist = (r) => Math.min(...[r.total_gross, r.total_net].filter((x) => x != null).map((x) => Math.abs(Math.abs(Number(x)) - amt)), Infinity);
+    return rows.map((r) => [dist(r), r]).filter(([x]) => x < Infinity).sort((a, b) => a[0] - b[0]).slice(0, 50).map(([, r]) => r);
+  }, [rows, amt]);
   const sum = rows.filter((r) => !r.cancelled).reduce((a, r) => a + (isCredit(r.inv_type) ? -1 : 1) * Number(r.total_gross ?? 0), 0);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const sups = Object.values(meta.supMap).sort((a, b) => supName(a).localeCompare(supName(b), "el"));
 
   return html`<div>
-    <div class="head"><div><h1>Τιμολόγια</h1><p class="sub">${rows.length} παραστατικά${meta.prices ? ` · σύνολο ${eur(sum)}` : ""}</p></div></div>
+    <div class="head"><div><h1>Τιμολόγια</h1><p class="sub">${amt != null ? `Τα ${shown.length} πιο κοντινά στο ${eur(amt)}, από το πιο κοντινό` : `${rows.length} παραστατικά${meta.prices ? ` · σύνολο ${eur(sum)}` : ""}`}</p></div></div>
     <div class="filters">
       <select class="input" value=${f.branch} onChange=${set("branch")}><option value="">Όλα τα καταστήματα</option><option value="none">Χωρίς κατάστημα</option>${meta.branches.map((b) => html`<option value=${b.branch_no}>${b.name}</option>`)}</select>
       <select class="input" value=${f.doc} onChange=${set("doc")}><option value="">Με ή χωρίς εμπορική εικόνα</option><option value="no">Χωρίς εμπορική εικόνα</option><option value="yes">Με εμπορική εικόνα</option></select>
@@ -283,8 +299,9 @@ function Invoices({ meta, params }) {
       <input class="input" type="date" value=${f.to} onChange=${set("to")} title="Έως" />
       <input class="input" inputmode="search" placeholder="Αριθμός τιμολογίου (π.χ. Α-1532 ή 1532) ή ΜΑΡΚ" value=${f.no} onInput=${set("no")} />
       <input class="input" placeholder="Προμηθευτής ή ΑΦΜ" value=${f.text} onInput=${set("text")} />
+      ${meta.prices && html`<input class="input" inputmode="decimal" placeholder="Ποσό € (π.χ. 124,30)" value=${f.amt} onInput=${set("amt")} />`}
     </div>
-    <div class="card">${d.loading && !d.data ? html`<div class="muted">Φόρτωση…</div>` : html`<${InvoiceTable} rows=${rows} meta=${meta} />`}</div>
+    <div class="card">${d.loading && !d.data ? html`<div class="muted">Φόρτωση…</div>` : html`<${InvoiceTable} rows=${shown} meta=${meta} />`}</div>
   </div>`;
 }
 
@@ -747,15 +764,7 @@ function ZBars({ points }) {
 
 // Ταμειακές που στέλνουν Ζ με λάθος αριθμό εγκατάστασης (π.χ. #7121): αντιστοίχιση ταμειακής → καταστήματος
 function ZRegisters({ meta, onChange }) {
-  const d = useLoad(async () => {
-    const [regs, z] = await Promise.all([
-      q(sb.from("z_registers").select("*").order("label")),
-      fetchAll(() => sb.from("z_reports").select("register_id,total_gross,inv_type,issue_date").not("register_id", "is", null)),
-    ]);
-    const st = {};
-    for (const r of z) { const s = (st[r.register_id] ??= { gross: 0, n: 0, days: new Set() }); s.gross += (r.inv_type === "11.4" ? -1 : 1) * Number(r.total_gross ?? 0); s.n++; s.days.add(r.issue_date); }
-    return { regs, st };
-  }, []);
+  const d = useLoad(async () => ({ regs: (await q(sb.from("z_register_stats").select("*").order("label"))) ?? [] }), []);
   const [open, setOpen] = useState(false);
   const regs = d.data?.regs ?? [];
   if (!regs.length) return null;
@@ -777,7 +786,7 @@ function ZRegisters({ meta, onChange }) {
     <p class="small muted">Αυτές οι ταμειακές στέλνουν τα Ζ τους στο myDATA με αριθμό εγκατάστασης ${regs[0].src_branch} αντί για το σωστό κατάστημα. Τις ξεχώρισα από τη συνεχόμενη αρίθμηση των Ζ. Διάλεξε σε ποιο κατάστημα ανήκει η καθεμία· ο πιο εύκολος έλεγχος είναι ο <b>τελευταίος αριθμός Ζ</b> που έβγαλε η ταμειακή. Τα επόμενα Ζ της ίδιας ταμειακής θα πηγαίνουν αυτόματα στο ίδιο κατάστημα.</p>
     <div class="scroll-x"><table class="tbl">
       <thead><tr><th>Ταμειακή</th><th class="num">Τελευταίο Ζ</th><th>Περίοδος</th><th class="num hide-sm">Ζ</th><th class="num">Τζίρος</th><th class="num hide-sm">Μ.Ο./ημέρα</th><th>Κατάστημα</th></tr></thead>
-      <tbody>${regs.map((r) => { const s = d.data.st[r.id] ?? { gross: 0, n: 0, days: new Set() }; return html`<tr>
+      <tbody>${regs.map((r) => { const s = { gross: Number(r.gross ?? 0), n: r.docs ?? 0, days: { size: r.days ?? 0 } }; return html`<tr>
         <td><b>${r.label}</b></td>
         <td class="num mono"><b>Ζ ${r.last_aa}</b><div class="small muted">${dt(r.last_date)}</div></td>
         <td class="small">${dt(r.first_date)} – ${dt(r.last_date)}<div class="muted">από Ζ ${r.first_aa}</div></td>
