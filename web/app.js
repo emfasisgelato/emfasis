@@ -777,17 +777,24 @@ function ZRegisters({ meta, onChange }) {
     d.reload(); onChange?.();
   }
   const used = new Set(regs.map((r) => r.branch_no).filter((b) => b != null));
+  async function rename(r, v) {
+    v = v.trim();
+    if (!v || v === r.label) return;
+    const { error } = await sb.rpc("set_z_register_label", { p_id: r.id, p_label: v });
+    if (error) return toast("Σφάλμα: " + error.message);
+    toast("Αποθηκεύτηκε"); d.reload();
+  }
   return html`<div class=${"card" + (pending ? " warnbox" : "")}>
     <div class="row" style="justify-content:space-between;align-items:center;cursor:pointer" onClick=${() => setOpen(!open)}>
       <h2 style="margin:0">Ταμειακές με λάθος αριθμό καταστήματος (#${regs[0].src_branch})</h2>
       <span class="small ${pending ? "" : "muted"}">${pending ? `${pending} χωρίς κατάστημα` : "όλες αντιστοιχισμένες"} ${open ? "▴" : "▾"}</span>
     </div>
     ${(open || pending > 0) && html`
-    <p class="small muted">Αυτές οι ταμειακές στέλνουν τα Ζ τους στο myDATA με αριθμό εγκατάστασης ${regs[0].src_branch} αντί για το σωστό κατάστημα. Τις ξεχώρισα από τη συνεχόμενη αρίθμηση των Ζ. Διάλεξε σε ποιο κατάστημα ανήκει η καθεμία· ο πιο εύκολος έλεγχος είναι ο <b>τελευταίος αριθμός Ζ</b> που έβγαλε η ταμειακή. Τα επόμενα Ζ της ίδιας ταμειακής θα πηγαίνουν αυτόματα στο ίδιο κατάστημα.</p>
+    <p class="small muted">Αυτές οι ταμειακές στέλνουν τα Ζ τους στο myDATA με αριθμό εγκατάστασης ${regs[0].src_branch} αντί για το σωστό κατάστημα. Τις ξεχώρισα από τη συνεχόμενη αρίθμηση των Ζ. Διάλεξε σε ποιο κατάστημα ανήκει η καθεμία· ο πιο εύκολος έλεγχος είναι ο <b>τελευταίος αριθμός Ζ</b> που έβγαλε η ταμειακή. Τα επόμενα Ζ της ίδιας ταμειακής θα πηγαίνουν αυτόματα στο ίδιο κατάστημα. Το όνομα (Ταμειακή Α, Β…) μπορείς να το αλλάξεις, π.χ. σε σειριακό ή σε θέση της ταμειακής.</p>
     <div class="scroll-x"><table class="tbl">
       <thead><tr><th>Ταμειακή</th><th class="num">Τελευταίο Ζ</th><th>Περίοδος</th><th class="num hide-sm">Ζ</th><th class="num">Τζίρος</th><th class="num hide-sm">Μ.Ο./ημέρα</th><th>Κατάστημα</th></tr></thead>
       <tbody>${regs.map((r) => { const s = { gross: Number(r.gross ?? 0), n: r.docs ?? 0, days: { size: r.days ?? 0 } }; return html`<tr>
-        <td><b>${r.label}</b></td>
+        <td><input class="input" style="min-width:150px;font-weight:600" value=${r.label} title="Γράψε π.χ. τον σειριακό της ταμειακής" onChange=${(e) => rename(r, e.target.value)} onKeyDown=${(e) => e.key === "Enter" && e.target.blur()} /></td>
         <td class="num mono"><b>Ζ ${r.last_aa}</b><div class="small muted">${dt(r.last_date)}</div></td>
         <td class="small">${dt(r.first_date)} – ${dt(r.last_date)}<div class="muted">από Ζ ${r.first_aa}</div></td>
         <td class="num hide-sm">${s.n}</td><td class="num"><b>${eur(s.gross, 0)}</b></td>
